@@ -14,6 +14,7 @@
  */
 
 export * from './featureModule.interface';
+export * from './featurePluginHost';
 export * from './csv-importer';
 export * from './csv-exporter';
 export * from './backup-vault';
