@@ -1,0 +1,156 @@
+# SPDX-FileCopyrightText: 2024-2026 AskKim
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PART 1 — FOR HUMANS: Welcomes new contributors and asks bug reporters for missing details on
+#   issues and Pull Requests, skipping duplicates automatically.
+# PART 2 — FOR AI / DEVELOPERS: Reusable community responder (`triage-new`, `onboard-label`,
+#   `first-pr-welcome`, `stale-needs-info`).
+
+name: Reusable Community Ops
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: triage-new, onboard-label, first-pr-welcome or stale-needs-info
+        type: string
+        required: true
+      needs-info-label:
+        description: Label marking an issue that waits on the reporter
+        type: string
+        default: "needs-info"
+      starter-label:
+        description: Label that marks a good starter issue
+        type: string
+        default: "good-first-issue"
+      stale-days:
+        description: Age after which a needs-info issue is nudged
+        type: number
+        default: 30
+      close-stale:
+        description: Close the issue instead of only nudging it
+        type: boolean
+        default: false
+      contributing-path:
+        description: Contribution guide referenced in the welcome text
+        type: string
+        default: "CONTRIBUTING.md"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  community-ops:
+    if: ${{ inputs.mode == 'stale-needs-info' || github.event.issue != null || github.event.pull_request != null }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask New Issues for Details
+        if: ${{ inputs.mode == 'triage-new' && github.event.issue != null && github.event.action == 'opened' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUM: ${{ github.event.issue.number }}
+          HAS_LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
+          GUIDE: ${{ inputs.contributing-path }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- community-ops:triage -->"
+          if [ "$HAS_LABELS" != "[]" ]; then echo "Issue already triaged by a maintainer."; exit 0; fi
+          if gh issue view "$NUM" --repo "$REPO" --json comments --jq '.comments[].body' | grep -Fq "$MARKER"; then
+            echo "Triage comment already present."; exit 0
+          fi
+          BODY=$(printf '%s\n' \
+            "${MARKER}" \
+            "Thanks for the report. To act on it we need a few specifics:" \
+            "" \
+            "- What you expected, and what happened instead" \
+            "- The steps that reproduce it, in order" \
+            "- Browser or device, and whether it happens offline or only online" \
+            "- Whether the data was imported, restored, or entered by hand" \
+            "" \
+            "\`${GUIDE}\` explains the conventions. A maintainer will label this once it is reproducible.")
+          gh issue comment "$NUM" --repo "$REPO" --body "$BODY"
+
+      - name: Greet Starter Issues
+        if: ${{ inputs.mode == 'onboard-label' && github.event.issue != null && github.event.action == 'labeled' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUM: ${{ github.event.issue.number }}
+          APPLIED: ${{ github.event.label.name }}
+          STARTER: ${{ inputs.starter-label }}
+          GUIDE: ${{ inputs.contributing-path }}
+        run: |
+          set -euo pipefail
+          if [ "$APPLIED" != "$STARTER" ]; then echo "Label ${APPLIED} is not ${STARTER}."; exit 0; fi
+          MARKER="<!-- community-ops:onboard -->"
+          if gh issue view "$NUM" --repo "$REPO" --json comments --jq '.comments[].body' | grep -Fq "$MARKER"; then
+            echo "Onboarding comment already present."; exit 0
+          fi
+          BODY=$(printf '%s\n' \
+            "${MARKER}" \
+            "This one is marked as a good place to start. Read \`${GUIDE}\` first — the build, the test suite and the no-type-escapes rule are all enforced in CI, so a green local run is the shortest path to a review." \
+            "" \
+            "Comment here if anything in the setup is unclear; that is a documentation bug, and worth fixing too.")
+          gh issue comment "$NUM" --repo "$REPO" --body "$BODY"
+
+      - name: Welcome First-Time Contributors
+        if: ${{ inputs.mode == 'first-pr-welcome' && github.event.pull_request != null && github.event.action == 'opened' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUM: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          GUIDE: ${{ inputs.contributing-path }}
+        run: |
+          set -euo pipefail
+          MARKER="<!-- community-ops:first-pr -->"
+          PREVIOUS=$(gh api "search/issues?q=repo:${REPO}+type:pr+author:${AUTHOR}" --jq '.total_count' 2>/dev/null || echo 0)
+          if [ "$PREVIOUS" -gt 1 ]; then echo "${AUTHOR} has opened ${PREVIOUS} PRs; not a first."; exit 0; fi
+          if gh pr view "$NUM" --repo "$REPO" --json comments --jq '.comments[].body' | grep -Fq "$MARKER"; then
+            echo "Welcome already posted."; exit 0
+          fi
+          BODY=$(printf '%s\n' \
+            "${MARKER}" \
+            "Thanks for the first pull request. CI runs the typecheck, the test suite and the invariant gates; \`${GUIDE}\` covers what each one is for. Review may take a few days — a maintainer will say so rather than leave it silent.")
+          gh pr comment "$NUM" --repo "$REPO" --body "$BODY"
+
+      - name: Nudge Stale Needs-Info Issues
+        if: ${{ inputs.mode == 'stale-needs-info' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          LABEL: ${{ inputs.needs-info-label }}
+          DAYS: ${{ inputs.stale-days }}
+          CLOSE: ${{ inputs.close-stale }}
+        run: |
+          set -euo pipefail
+          LIST_FILE="${RUNNER_TEMP}/needs-info.txt"
+          gh issue list --repo "$REPO" --state open --label "$LABEL" --limit 100 \
+            --json number,title,updatedAt --jq '.[] | [.number, .updatedAt] | @tsv' > "$LIST_FILE" || true
+          NOW=$(date -u +%s)
+          while IFS=$'\t' read -r NUM UPDATED; do
+            [ -z "${NUM:-}" ] && continue
+            THEN=$(date -u -d "$UPDATED" +%s)
+            AGE=$(( (NOW - THEN) / 86400 ))
+            if [ "$AGE" -lt "$DAYS" ]; then continue; fi
+            MARKER="<!-- community-ops:stale -->"
+            if gh issue view "$NUM" --repo "$REPO" --json comments --jq '.comments[].body' | grep -Fq "$MARKER"; then
+              echo "#${NUM}: already nudged"; continue
+            fi
+            BODY=$(printf '%s\n' \
+              "${MARKER}" \
+              "This has waited ${AGE} days for the details above. If the information is still coming, say so and the label stays; otherwise it will be closed so the list keeps meaning something.")
+            gh issue comment "$NUM" --repo "$REPO" --body "$BODY"
+            if [ "$CLOSE" = "true" ]; then
+              gh issue close "$NUM" --repo "$REPO" --reason "not planned"
+            fi
+            echo "#${NUM}: nudged (age ${AGE}d)"
+          done < "$LIST_FILE"

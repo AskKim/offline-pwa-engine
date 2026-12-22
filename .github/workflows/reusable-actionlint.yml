@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2024-2026 AskKim
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PART 1 — FOR HUMANS: Checks every workflow YAML file for syntax mistakes and shell script bugs.
+# PART 2 — FOR AI / DEVELOPERS: Reusable actionlint + shellcheck (`--severity=warning`) gate.
+#   Inputs control version (`1.7.12`), paths, and shellcheck toggle.
+
+name: Reusable Workflow Linter
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: actionlint release to run
+        type: string
+        default: "1.7.12"
+      paths:
+        description: Space-separated workflow paths to lint (empty = auto-detect .github/workflows)
+        type: string
+        default: ""
+      shellcheck:
+        description: Run shellcheck over `run:` blocks (preinstalled on ubuntu runners)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install actionlint
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" --version
+
+      - name: Lint workflows
+        shell: bash
+        env:
+          ACTIONLINT_PATHS: ${{ inputs.paths }}
+          ACTIONLINT_SHELLCHECK: ${{ inputs.shellcheck }}
+        run: |
+          set -euo pipefail
+          args=(-no-color)
+          if [ "$ACTIONLINT_SHELLCHECK" != "true" ]; then
+            args+=(-shellcheck=)
+          else
+            args+=(-shellcheck="shellcheck --severity=warning")
+          fi
+          if [ -n "$ACTIONLINT_PATHS" ]; then
+            read -r -a targets <<< "$ACTIONLINT_PATHS"
+            "$RUNNER_TEMP/actionlint" "${args[@]}" "${targets[@]}"
+          else
+            "$RUNNER_TEMP/actionlint" "${args[@]}"
+          fi
