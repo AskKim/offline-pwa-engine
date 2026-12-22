@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PlatformCapabilities } from '@engine/bridge/platformBridge.interface';
 import { createBufferedDiagnosticSink } from '@engine/primitives';
-import type { IFeatureModule } from '../featureModule.interface';
+import type { FeatureLifecycleContext, IFeatureModule } from '../featureModule.interface';
 import { createFeaturePluginHost } from '../featurePluginHost';
 
 function makeCapabilities(overrides: Partial<PlatformCapabilities> = {}): PlatformCapabilities {
@@ -32,8 +32,8 @@ function makeModule(
   id: string,
   requiredCapabilities?: string[],
   spies?: {
-    initialize?: ReturnType<typeof vi.fn>;
-    dispose?: ReturnType<typeof vi.fn>;
+    initialize?: (context: FeatureLifecycleContext) => Promise<void>;
+    dispose?: () => Promise<void>;
   }
 ): IFeatureModule {
   const initialize = spies?.initialize ?? vi.fn(async () => {});
@@ -64,7 +64,10 @@ describe('createFeaturePluginHost', () => {
       },
     });
 
-    const opfsInit = vi.fn(async () => {});
+    const receivedContexts: FeatureLifecycleContext[] = [];
+    const opfsInit = vi.fn(async (context: FeatureLifecycleContext) => {
+      receivedContexts.push(context);
+    });
     const nfcInit = vi.fn(async () => {});
     const opfsModule = makeModule('opfs-vault', ['supportsOpfs'], { initialize: opfsInit });
     const nfcModule = makeModule('nfc-scanner', ['hasNfc'], { initialize: nfcInit });
@@ -79,7 +82,7 @@ describe('createFeaturePluginHost', () => {
     expect(host.isEnabled('opfs-vault')).toBe(true);
     expect(host.isEnabled('nfc-scanner')).toBe(false);
     expect(opfsInit).toHaveBeenCalledTimes(1);
-    expect(opfsInit.mock.calls[0]?.[0]).toMatchObject({ config: { maxMb: 32 } });
+    expect(receivedContexts[0]).toMatchObject({ config: { maxMb: 32 } });
     expect(nfcInit).not.toHaveBeenCalled();
 
     const warnings = diagnostics.entries().filter((e) => e.level === 'warn');
