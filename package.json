@@ -1,7 +1,7 @@
 {
   "name": "@askkim/pedigree-engine",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0-alpha.3",
+  "private": false,
   "description": "Offline-first web app engine with local SQLite, ES2018 support, zero CDN dependencies, and a matching Android wrapper contract.",
   "license": "AGPL-3.0-or-later",
   "repository": {
