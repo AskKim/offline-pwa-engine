@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2024-2026 AskKim
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# PART 1 — FOR HUMANS: Publishes @askkim/pedigree-engine to npm via the reusable npm workflow.
+# PART 1 — FOR HUMANS: Publishes @askkim/offline-pwa-engine to npm via the reusable npm workflow.
 #   Runs automatically when a GitHub Release is published, or manually from Actions -> Publish npm
 #   (which defaults to dry-run mode so nothing publishes by accident).
 # PART 2 — FOR AI / DEVELOPERS: Thin caller over `./.github/workflows/reusable-npm-publish.yml`.
@@ -67,7 +67,7 @@ permissions:
 
 jobs:
   publish:
-    name: Publish @askkim/pedigree-engine
+    name: Publish @askkim/offline-pwa-engine
     uses: ./.github/workflows/reusable-npm-publish.yml
     with:
       working-directory: "."
