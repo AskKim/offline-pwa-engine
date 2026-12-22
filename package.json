@@ -48,6 +48,10 @@
       "types": "./src/engine/primitives/qrDecoder.ts",
       "import": "./src/engine/primitives/qrDecoder.ts"
     },
+    "./engine/primitives/qrPayloadBudget": {
+      "types": "./src/engine/primitives/qrPayloadBudget.ts",
+      "import": "./src/engine/primitives/qrPayloadBudget.ts"
+    },
     "./engine/storage/sqliteOpfsVfsAdapter": {
       "types": "./src/engine/storage/sqliteOpfsVfsAdapter.ts",
       "import": "./src/engine/storage/sqliteOpfsVfsAdapter.ts"
