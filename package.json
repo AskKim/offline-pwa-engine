@@ -68,6 +68,10 @@
       "types": "./src/features/ocr-parser/index.ts",
       "import": "./src/features/ocr-parser/index.ts"
     },
+    "./features/qr-scanner": {
+      "types": "./src/features/qr-scanner/index.ts",
+      "import": "./src/features/qr-scanner/index.ts"
+    },
     "./react/useAccessibleDialog": {
       "types": "./src/utils/useAccessibleDialog.ts",
       "import": "./src/utils/useAccessibleDialog.ts"
