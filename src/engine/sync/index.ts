@@ -13,3 +13,4 @@
 
 export * from '../primitives/genericSync';
 export * from '../primitives/crypto';
+export * from './cloudSyncProvider.interface';
