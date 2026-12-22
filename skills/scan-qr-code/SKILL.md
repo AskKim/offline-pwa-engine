@@ -5,10 +5,10 @@ description: Scan a QR code from an uploaded image or a live camera stream with 
 
 # Recipe: Scan a QR Code
 
-1. Import the browser adapter from `@askkim/pedigree-engine/features/qr-scanner/browser` (or `@features/qr-scanner/browser` in a repo with the engine aliases) and probe support:
+1. Import the browser adapter from `@askkim/offline-pwa-engine/features/qr-scanner/browser` (or `@features/qr-scanner/browser` in a repo with the engine aliases) and probe support:
 
    ```ts
-   import { createQrBrowserAdapter } from '@askkim/pedigree-engine/features/qr-scanner/browser';
+   import { createQrBrowserAdapter } from '@askkim/offline-pwa-engine/features/qr-scanner/browser';
 
    const adapter = createQrBrowserAdapter();
    const support = adapter.probe();
@@ -39,7 +39,7 @@ description: Scan a QR code from an uploaded image or a live camera stream with 
 3. Decode an uploaded image with the same adapter. No CDN asset and no network request are used:
 
    ```ts
-   import { createQrBrowserAdapter } from '@askkim/pedigree-engine/features/qr-scanner/browser';
+   import { createQrBrowserAdapter } from '@askkim/offline-pwa-engine/features/qr-scanner/browser';
 
    const adapter = createQrBrowserAdapter();
    const outcome = await adapter.decodeImage(file);
@@ -50,6 +50,6 @@ description: Scan a QR code from an uploaded image or a live camera stream with 
    }
    ```
 
-4. For a pure one-shot scan in any environment, import `scanQrImage` from `@askkim/pedigree-engine/features/qr-scanner` (or `@features/qr-scanner`) and pass RGBA pixels plus width and height. Budget a payload first with `measureQrPayload` from `@askkim/pedigree-engine/engine/primitives/qrPayloadBudget` when you need to confirm it fits Version 14.
+4. For a pure one-shot scan in any environment, import `scanQrImage` from `@askkim/offline-pwa-engine/features/qr-scanner` (or `@features/qr-scanner`) and pass RGBA pixels plus width and height. Budget a payload first with `measureQrPayload` from `@askkim/offline-pwa-engine/engine/primitives/qrPayloadBudget` when you need to confirm it fits Version 14.
 
 5. Verify with `npx tsc --noEmit` in the consuming repo, and in the engine repo with `npx tsx scripts/verify-agent-entry.ts && npm run typecheck && npm run test`.

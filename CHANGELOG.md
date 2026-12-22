@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `@askkim/pedigree-engine` are recorded here.
+All notable changes to `@askkim/offline-pwa-engine` are recorded here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
@@ -15,4 +15,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   the README, with a skills recipe and a runnable example. Zero CDN assets were added.
 - Isolated `featurePluginHost` lifecycle errors and trimmed plugin/provider IDs.
 - Added reusable npm publish workflow (`.github/workflows/reusable-npm-publish.yml`)
-  and `@askkim/pedigree-engine` publish caller (`.github/workflows/npm-publish.yml`).
+  and `@askkim/offline-pwa-engine` publish caller (`.github/workflows/npm-publish.yml`).

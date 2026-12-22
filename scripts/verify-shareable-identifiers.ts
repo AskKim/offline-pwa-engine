@@ -5,7 +5,7 @@
  * PART 1 — FOR HUMANS: Fails when a shipped source file names livestock, or when the word
  * "pedigree" is stored in a key, cache name, directory name, generated file name or sentence on
  * screen instead of sitting behind a config default. The package specifier
- * `@askkim/pedigree-engine` is the published npm name and is allowed.
+ * `@askkim/offline-pwa-engine` is the published npm name and is allowed.
  * PART 2 — FOR AI / DEVELOPERS: Scans every non-test `.ts`/`.tsx` file under `src/` for the
  * domain term list, then rejects any remaining `pedigree` literal that is not a committed
  * default behind a namespace or config parameter (a `DEFAULT_*` constant, a parameter default,
@@ -17,7 +17,7 @@ import path from 'node:path';
 
 const ROOT_DIR = process.cwd();
 const SCAN_ROOTS = ['src'];
-const PACKAGE_SPECIFIER = '@askkim/pedigree-engine';
+const PACKAGE_SPECIFIER = '@askkim/offline-pwa-engine';
 
 const DOMAIN_TERM_RE =
   /\b(pedigree|livestock|animals?|rabbits?|rabbitry|bunn(y|ies)|hutch(es)?|coops?|poultry|chickens?|roosters?|hens?|pigs?|swine|sows?|boars?|cows?|cattle|bulls?|horses?|mares?|stallions?|foals?|donkeys?|mules?|lambs?|sheep|ewes?|goats?|pastures?|flocks?|herds?|kennels?|whelps?|farrowing|calv(es|ing)?|butchers?|carcass(es)?|meat|slaughter|tattoos?|sires?|dams?|litters?|breeds?|breeders?|breeding|fleece|wool|kindling|kindled|doe|bucks?)\b/i;

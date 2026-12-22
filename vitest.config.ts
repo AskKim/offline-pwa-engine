@@ -4,7 +4,7 @@
  *
  * PART 1 — FOR HUMANS: Runs the framework (engine, features, utils) test suites on their own,
  * without the Pedigree app layers, so the standalone framework package can be checked in isolation.
- * PART 2 — FOR AI / DEVELOPERS: Standalone Vitest config for `@askkim/pedigree-engine`: node +
+ * PART 2 — FOR AI / DEVELOPERS: Standalone Vitest config for `@askkim/offline-pwa-engine`: node +
  * jsdom projects, native v8 coverage, fake-indexeddb-aware isolation, @engine/@features/@utils aliases
  * only (no @domain/@app aliases).
  */
