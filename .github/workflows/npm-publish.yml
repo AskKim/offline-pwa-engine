@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: 2024-2026 AskKim
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PART 1 — FOR HUMANS: Publishes @askkim/pedigree-engine to npm via the reusable npm workflow.
+#   Runs automatically when a GitHub Release is published, or manually from Actions -> Publish npm
+#   (which defaults to dry-run mode so nothing publishes by accident).
+# PART 2 — FOR AI / DEVELOPERS: Thin caller over `./.github/workflows/reusable-npm-publish.yml`.
+#   Full verification (`npm run verify` or `npm run verify:coverage`) runs before packing.
+
+name: Publish npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run only (verify, pack, and audit tarball without publishing)
+        type: boolean
+        default: true
+      dist_tag:
+        description: npm dist-tag (auto infers alpha/beta/rc/next for prereleases, else latest)
+        type: choice
+        default: auto
+        options:
+          - auto
+          - latest
+          - next
+          - beta
+          - alpha
+          - rc
+      access:
+        description: Package access level
+        type: choice
+        default: public
+        options:
+          - public
+          - restricted
+      provenance:
+        description: Attach SLSA/Sigstore provenance attestation on npmjs.org
+        type: boolean
+        default: true
+      run_coverage:
+        description: Run full coverage suite (npm run verify:coverage) instead of fast tests
+        type: boolean
+        default: false
+      allow_prerelease_latest:
+        description: Allow publishing a SemVer prerelease version under the latest dist-tag
+        type: boolean
+        default: false
+      upload_tarball:
+        description: Upload the packed .tgz tarball as a workflow artifact
+        type: boolean
+        default: true
+      registry_url:
+        description: Target npm registry URL (must use https://)
+        type: string
+        default: https://registry.npmjs.org
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish @askkim/pedigree-engine
+    uses: ./.github/workflows/reusable-npm-publish.yml
+    with:
+      working-directory: "."
+      node-version: "22"
+      registry-url: ${{ github.event_name == 'workflow_dispatch' && inputs.registry_url || 'https://registry.npmjs.org' }}
+      access: ${{ github.event_name == 'workflow_dispatch' && inputs.access || 'public' }}
+      dist-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.dist_tag || 'auto' }}
+      provenance: ${{ github.event_name == 'release' || inputs.provenance }}
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+      verify-command: ${{ (github.event_name == 'release' || inputs.run_coverage) && 'npm run verify:coverage' || 'npm run verify' }}
+      require-tag-match: true
+      allow-prerelease-latest: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_prerelease_latest || false }}
+      upload-tarball: ${{ github.event_name == 'release' || inputs.upload_tarball }}
+    secrets:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}

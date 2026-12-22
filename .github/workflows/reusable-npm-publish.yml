@@ -1,0 +1,462 @@
+# SPDX-FileCopyrightText: 2024-2026 AskKim
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PART 1 — FOR HUMANS: Reusable npm package verification, tarball audit, and publish workflow.
+#   Defaults to dry-run mode so nothing is published by accident. Supports npm Trusted Publishing
+#   (OIDC) or an NPM_TOKEN secret, provenance attestations, dist-tag auto-detection, and custom
+#   registries.
+# PART 2 — FOR AI / DEVELOPERS: Called via `workflow_call`. All caller inputs pass through `env:`
+#   to prevent shell interpolation. Audits the packed `.tgz` tarball before publishing that exact
+#   tarball so the inspected artifact is byte-for-byte identical to the published package.
+
+name: Reusable npm Publish
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory containing package.json
+        type: string
+        default: "."
+      node-version:
+        description: Node.js version to run
+        type: string
+        default: "22"
+      registry-url:
+        description: Target npm registry URL (must use https://)
+        type: string
+        default: "https://registry.npmjs.org"
+      access:
+        description: Package access level (public or restricted)
+        type: string
+        default: "public"
+      dist-tag:
+        description: npm dist-tag (empty or "auto" infers from SemVer prerelease, else latest)
+        type: string
+        default: ""
+      provenance:
+        description: Attach SLSA/Sigstore provenance attestation on npmjs.org
+        type: boolean
+        default: true
+      dry-run:
+        description: Verify, pack, and run npm publish --dry-run without uploading
+        type: boolean
+        default: true
+      verify-command:
+        description: Verification command run before packing (empty to skip)
+        type: string
+        default: "npm run typecheck && npm run test"
+      build-command:
+        description: Optional build command run before packing (empty to skip)
+        type: string
+        default: ""
+      require-tag-match:
+        description: When triggered on a Git tag, require tag to match v<version> or <version>
+        type: boolean
+        default: true
+      allow-prerelease-latest:
+        description: Allow publishing a SemVer prerelease version to the latest dist-tag
+        type: boolean
+        default: false
+      upload-tarball:
+        description: Upload the packed .tgz tarball as a GitHub Actions artifact
+        type: boolean
+        default: true
+      environment:
+        description: Optional GitHub Actions Environment name for deployment protection rules
+        type: string
+        default: ""
+    secrets:
+      NPM_TOKEN:
+        description: Optional npm access token (omit when using npm OIDC Trusted Publishing)
+        required: false
+    outputs:
+      package-name:
+        description: Package name read from package.json
+        value: ${{ jobs.publish.outputs.package-name }}
+      package-version:
+        description: Package version read from package.json
+        value: ${{ jobs.publish.outputs.package-version }}
+      dist-tag:
+        description: Resolved npm dist-tag used for publish
+        value: ${{ jobs.publish.outputs.dist-tag }}
+      tarball-filename:
+        description: Packed .tgz filename
+        value: ${{ jobs.publish.outputs.tarball-filename }}
+      published:
+        description: '"true" when published to the registry, "false" for dry-run'
+        value: ${{ jobs.publish.outputs.published }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Verify, pack and publish npm package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    outputs:
+      package-name: ${{ steps.meta.outputs.name }}
+      package-version: ${{ steps.meta.outputs.version }}
+      dist-tag: ${{ steps.meta.outputs.dist_tag }}
+      tarball-filename: ${{ steps.pack.outputs.filename }}
+      published: ${{ steps.publish.outputs.published }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: ${{ inputs.registry-url }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      - name: Validate manifest and publish guardrails
+        id: meta
+        shell: bash
+        env:
+          INPUT_REGISTRY_URL: ${{ inputs.registry-url }}
+          INPUT_ACCESS: ${{ inputs.access }}
+          INPUT_DIST_TAG: ${{ inputs.dist-tag }}
+          INPUT_PROVENANCE: ${{ inputs.provenance }}
+          INPUT_DRY_RUN: ${{ inputs.dry-run }}
+          INPUT_REQUIRE_TAG_MATCH: ${{ inputs.require-tag-match }}
+          INPUT_ALLOW_PRERELEASE_LATEST: ${{ inputs.allow-prerelease-latest }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('node:fs');
+
+          const fail = (msg) => {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          };
+
+          if (!fs.existsSync('package.json')) {
+            fail('package.json not found in working directory.');
+          }
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const name = typeof pkg.name === 'string' ? pkg.name.trim() : '';
+          const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+          if (!name) fail('package.json is missing a valid "name" field.');
+
+          const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+          const semverMatch = semverRe.exec(version);
+          if (!semverMatch) {
+            fail(`package.json version "${version}" is not valid SemVer.`);
+          }
+          const prerelease = semverMatch[4] || '';
+
+          const registryUrl = (process.env.INPUT_REGISTRY_URL || '').trim().replace(/\/+$/, '');
+          if (!registryUrl.startsWith('https://')) {
+            fail(`registry-url must start with https:// (got "${registryUrl}").`);
+          }
+
+          const access = (process.env.INPUT_ACCESS || '').trim();
+          if (access !== 'public' && access !== 'restricted') {
+            fail(`access must be "public" or "restricted" (got "${access}").`);
+          }
+
+          const dryRun = process.env.INPUT_DRY_RUN === 'true';
+          const wantProvenance = process.env.INPUT_PROVENANCE === 'true';
+          const requireTagMatch = process.env.INPUT_REQUIRE_TAG_MATCH === 'true';
+          const allowPrereleaseLatest = process.env.INPUT_ALLOW_PRERELEASE_LATEST === 'true';
+
+          let distTag = (process.env.INPUT_DIST_TAG || '').trim();
+          if (!distTag || distTag === 'auto') {
+            if (prerelease) {
+              const token = prerelease.split('.')[0].replace(/[^0-9A-Za-z_-]/g, '');
+              distTag = token || 'next';
+            } else {
+              distTag = 'latest';
+            }
+          }
+          if (!/^[a-zA-Z0-9._-]+$/.test(distTag)) {
+            fail(`dist-tag "${distTag}" contains invalid characters.`);
+          }
+          if (prerelease && distTag === 'latest' && !allowPrereleaseLatest) {
+            fail(
+              `Refusing to publish prerelease version ${version} under dist-tag "latest". ` +
+              `Use a prerelease tag (for example "${prerelease.split('.')[0]}") or set allow-prerelease-latest: true.`
+            );
+          }
+
+          if (requireTagMatch && process.env.REF_TYPE === 'tag') {
+            const refName = process.env.REF_NAME || '';
+            if (refName !== `v${version}` && refName !== version) {
+              fail(
+                `Git tag "${refName}" does not match package.json version "${version}" ` +
+                `(expected "v${version}" or "${version}").`
+              );
+            }
+          }
+
+          const isNpmjs = registryUrl === 'https://registry.npmjs.org';
+          const useProvenance = wantProvenance && isNpmjs && !dryRun;
+          if (wantProvenance && !isNpmjs) {
+            console.log(`::notice::Skipping --provenance because registry "${registryUrl}" is not https://registry.npmjs.org.`);
+          }
+
+          if (!dryRun) {
+            if (pkg.private === true) {
+              fail(
+                'package.json has "private": true. Set "private": false when you are ready to publish, ' +
+                'or run with dry-run: true to test the pipeline.'
+              );
+            }
+            if (version === '0.0.0') {
+              fail(
+                'package.json version is "0.0.0". Bump package.json to a real release version ' +
+                '(for example 0.1.0) before publishing.'
+              );
+            }
+            if (useProvenance) {
+              const repoUrl = typeof pkg.repository === 'string'
+                ? pkg.repository
+                : (pkg.repository && typeof pkg.repository.url === 'string' ? pkg.repository.url : '');
+              if (!repoUrl.trim()) {
+                fail(
+                  'package.json must include a "repository" URL when provenance is enabled ' +
+                  '(required by npmjs.org attestation verification).'
+                );
+              }
+            }
+          } else {
+            if (pkg.private === true) {
+              console.log('::notice::package.json has "private": true (allowed in dry-run mode; will block real publish).');
+            }
+            if (version === '0.0.0') {
+              console.log('::notice::package.json version is "0.0.0" (allowed in dry-run mode; will block real publish).');
+            }
+          }
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `name=${name}\n`);
+          fs.appendFileSync(out, `version=${version}\n`);
+          fs.appendFileSync(out, `dist_tag=${distTag}\n`);
+          fs.appendFileSync(out, `registry_url=${registryUrl}\n`);
+          fs.appendFileSync(out, `use_provenance=${useProvenance ? 'true' : 'false'}\n`);
+          console.log(`Validated ${name}@${version} (dist-tag=${distTag}, access=${access}, dry-run=${dryRun}, provenance=${useProvenance})`);
+          EOF
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Run verification checks
+        if: ${{ inputs.verify-command != '' }}
+        shell: bash
+        env:
+          VERIFY_COMMAND: ${{ inputs.verify-command }}
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$VERIFY_COMMAND"
+
+      - name: Run build step
+        if: ${{ inputs.build-command != '' }}
+        shell: bash
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: |
+          set -euo pipefail
+          bash -euo pipefail -c "$BUILD_COMMAND"
+
+      - name: Pack and audit tarball
+        id: pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          pack_dir="${RUNNER_TEMP}/npm-pack"
+          rm -rf "$pack_dir"
+          mkdir -p "$pack_dir"
+          pack_json="${pack_dir}/pack-result.json"
+          npm pack --pack-destination "$pack_dir" --json > "$pack_json"
+
+          PACK_JSON="$pack_json" PACK_DIR="$pack_dir" node - <<'EOF'
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const fail = (msg) => {
+            console.error(`::error::${msg}`);
+            process.exit(1);
+          };
+
+          const raw = fs.readFileSync(process.env.PACK_JSON, 'utf8');
+          const parsed = JSON.parse(raw);
+          let info = null;
+          if (Array.isArray(parsed)) {
+            info = parsed[0];
+          } else if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.filename === 'string') {
+              info = parsed;
+            } else {
+              info = Object.values(parsed).find(
+                (v) => v && typeof v === 'object' && typeof v.filename === 'string'
+              ) || null;
+            }
+          }
+          if (!info || !info.filename) {
+            fail('npm pack did not return tarball metadata.');
+          }
+
+          const tarballPath = path.join(process.env.PACK_DIR, info.filename);
+          if (!fs.existsSync(tarballPath)) {
+            fail(`Expected tarball not found at ${tarballPath}`);
+          }
+
+          const files = Array.isArray(info.files) ? info.files : [];
+          if (files.length === 0) {
+            fail('Packed tarball contains zero files.');
+          }
+
+          const forbiddenPatterns = [
+            { re: /(^|\/)__tests__\//, label: 'test directory' },
+            { re: /\.test\.[cm]?[jt]sx?$/, label: 'test file' },
+            { re: /(^|\/)\.env($|\.)/, label: 'environment secret file' },
+            { re: /(^|\/)\.github\//, label: 'GitHub workflow metadata' },
+            { re: /(^|\/)node_modules\//, label: 'node_modules directory' },
+            { re: /\.(pem|key|p12|pfx)$/i, label: 'private key file' },
+          ];
+
+          const violations = [];
+          for (const entry of files) {
+            const p = String(entry.path || '');
+            for (const rule of forbiddenPatterns) {
+              if (rule.re.test(p)) {
+                violations.push(`${p} (${rule.label})`);
+              }
+            }
+          }
+          if (violations.length > 0) {
+            fail(`Tarball audit rejected forbidden files:\n  - ${violations.join('\n  - ')}`);
+          }
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `filename=${info.filename}\n`);
+          fs.appendFileSync(out, `path=${tarballPath}\n`);
+          fs.appendFileSync(out, `size=${info.size || 0}\n`);
+          fs.appendFileSync(out, `unpacked_size=${info.unpackedSize || 0}\n`);
+          fs.appendFileSync(out, `entry_count=${info.entryCount || files.length}\n`);
+          fs.appendFileSync(out, `integrity=${info.integrity || ''}\n`);
+          console.log(
+            `Tarball audit passed: ${info.filename} (${files.length} files, ${info.size} bytes packed, ${info.unpackedSize} bytes unpacked)`
+          );
+          EOF
+
+      - name: Upload tarball artifact
+        if: ${{ inputs.upload-tarball }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-tarball-${{ steps.meta.outputs.version }}
+          path: ${{ steps.pack.outputs.path }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Verify version is not already published
+        if: ${{ !inputs.dry-run }}
+        shell: bash
+        env:
+          PKG_NAME: ${{ steps.meta.outputs.name }}
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          REGISTRY_URL: ${{ steps.meta.outputs.registry_url }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if existing="$(npm view "${PKG_NAME}@${PKG_VERSION}" version --registry "$REGISTRY_URL" 2>/dev/null)" && [ -n "$existing" ]; then
+            echo "::error::${PKG_NAME}@${PKG_VERSION} is already published on ${REGISTRY_URL}. Bump package.json version before publishing."
+            exit 1
+          fi
+          echo "Confirmed ${PKG_NAME}@${PKG_VERSION} is not yet published on ${REGISTRY_URL}."
+
+      - name: Publish package to npm
+        id: publish
+        shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+          ACCESS: ${{ inputs.access }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          REGISTRY_URL: ${{ steps.meta.outputs.registry_url }}
+          USE_PROVENANCE: ${{ steps.meta.outputs.use_provenance }}
+          TARBALL_PATH: ${{ steps.pack.outputs.path }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=("$TARBALL_PATH" --registry "$REGISTRY_URL" --access "$ACCESS" --tag "$DIST_TAG")
+
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+            echo "Running npm publish in dry-run mode (no package will be uploaded)."
+          else
+            if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+              if [ "$REGISTRY_URL" = "https://registry.npmjs.org" ]; then
+                npm_ver="$(npm --version)"
+                echo "::notice::NPM_TOKEN is not set; using npm OIDC Trusted Publishing (npm ${npm_ver})."
+              else
+                echo "::error::NPM_TOKEN secret is required when publishing to ${REGISTRY_URL}."
+                exit 1
+              fi
+            fi
+            if [ "$USE_PROVENANCE" = "true" ]; then
+              args+=(--provenance)
+            fi
+          fi
+
+          npm publish "${args[@]}"
+
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write publish summary
+        if: always()
+        shell: bash
+        env:
+          PKG_NAME: ${{ steps.meta.outputs.name }}
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          REGISTRY_URL: ${{ steps.meta.outputs.registry_url }}
+          ACCESS: ${{ inputs.access }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          USE_PROVENANCE: ${{ steps.meta.outputs.use_provenance }}
+          TARBALL_FILE: ${{ steps.pack.outputs.filename }}
+          TARBALL_SIZE: ${{ steps.pack.outputs.size }}
+          UNPACKED_SIZE: ${{ steps.pack.outputs.unpacked_size }}
+          ENTRY_COUNT: ${{ steps.pack.outputs.entry_count }}
+          INTEGRITY: ${{ steps.pack.outputs.integrity }}
+          PUBLISHED: ${{ steps.publish.outputs.published }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## npm Publish Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Package | \`${PKG_NAME:-unknown}@${PKG_VERSION:-unknown}\` |"
+            echo "| Mode | \`$( [ "$DRY_RUN" = "true" ] && echo "dry-run" || echo "publish" )\` |"
+            echo "| Published | \`${PUBLISHED:-false}\` |"
+            echo "| Registry | \`${REGISTRY_URL:-unknown}\` |"
+            echo "| Dist-Tag | \`${DIST_TAG:-unknown}\` |"
+            echo "| Access | \`${ACCESS:-unknown}\` |"
+            echo "| Provenance | \`${USE_PROVENANCE:-false}\` |"
+            echo "| Tarball | \`${TARBALL_FILE:-none}\` (${ENTRY_COUNT:-0} files, ${TARBALL_SIZE:-0} B packed / ${UNPACKED_SIZE:-0} B unpacked) |"
+            echo "| Integrity | \`${INTEGRITY:-n/a}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -2,6 +2,16 @@
   "name": "@askkim/pedigree-engine",
   "version": "0.0.0",
   "private": true,
+  "description": "Offline-first web app engine with local SQLite, ES2018 support, zero CDN dependencies, and a matching Android wrapper contract.",
+  "license": "AGPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AskKim/offline-pwa-engine.git"
+  },
+  "homepage": "https://github.com/AskKim/offline-pwa-engine#readme",
+  "bugs": {
+    "url": "https://github.com/AskKim/offline-pwa-engine/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "files": [
@@ -123,7 +133,10 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "verify:gates": "npx tsx scripts/verify-shareable-identifiers.ts && npx tsx scripts/verify-opt-in-exports.ts && npx tsx scripts/verify-readme-claims.ts && npx tsx scripts/verify-agent-entry.ts",
+    "verify": "npm run typecheck && npm run test && npm run verify:gates",
+    "verify:coverage": "npm run typecheck && npm run test:coverage && npm run verify:gates"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
