@@ -72,6 +72,10 @@
       "types": "./src/features/qr-scanner/index.ts",
       "import": "./src/features/qr-scanner/index.ts"
     },
+    "./features/qr-scanner/browser": {
+      "types": "./src/features/qr-scanner/qrScannerBrowser.ts",
+      "import": "./src/features/qr-scanner/qrScannerBrowser.ts"
+    },
     "./react/useAccessibleDialog": {
       "types": "./src/utils/useAccessibleDialog.ts",
       "import": "./src/utils/useAccessibleDialog.ts"

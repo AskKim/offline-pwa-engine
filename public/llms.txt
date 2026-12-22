@@ -9,17 +9,19 @@
 
 ## Public Exports (`package.json`)
 - `.` / `./engine` -> `src/engine/index.ts` (storage interfaces, bridge contracts, primitives, codecs, sync)
-- `./engine/*` -> `src/engine/*` (opt-in subpaths, e.g. `./engine/primitives/qrCodec`, `./engine/storage/sqliteOpfsVfsAdapter`)
+- `./engine/*` -> `src/engine/*` (opt-in subpaths, e.g. `./engine/primitives/qrCodec`, `./engine/primitives/qrDecoder`, `./engine/primitives/qrPayloadBudget`, `./engine/storage/sqliteOpfsVfsAdapter`)
 - `./features` -> `src/features/index.ts` (feature module contract)
-- `./features/*` -> `src/features/*` (opt-in features: `backup-vault`, `csv-importer`, `csv-exporter`, `document-export`, `google-calendar`, `ics-calendar`, `ocr-parser`, `reminders`, `viewport`)
+- `./features/*` -> `src/features/*` (opt-in features: `backup-vault`, `csv-importer`, `csv-exporter`, `document-export`, `google-calendar`, `ics-calendar`, `ocr-parser`, `qr-scanner`, `reminders`, `viewport`)
+- `./features/qr-scanner/browser` -> `src/features/qr-scanner/qrScannerBrowser.ts` (optional browser camera and image adapter)
 - `./react/*` -> `src/utils/*.ts` (opt-in React hooks: `useAccessibleDialog`, `useActionNotice`, `useAsyncSubmitLock`, `useKeyboardInset`, `useVirtualWindow`)
 
 ## Examples
 - `examples/offline-sqlite.ts` — Offline `IStorageAdapter` read/write
 - `examples/ocr-pass.ts` — Standalone OCR text pipeline (`./features/ocr-parser`)
-- `examples/qr-scan.ts` — Standalone QR payload codec (`./engine/primitives/qrCodec`)
+- `examples/qr-scan.ts` — QR payload budget, encode and scan round trip plus browser support probe (`./engine/primitives/qrCodec`, `./engine/primitives/qrPayloadBudget`, `./features/qr-scanner`, `./features/qr-scanner/browser`)
 - `examples/android-bridge.ts` — Native bridge capability check (`./engine/bridge/platformBridge`)
 
 ## Recipes (`skills/`)
 - `skills/add-offline-sqlite-screen/SKILL.md`
 - `skills/wire-android-bridge-action/SKILL.md`
+- `skills/scan-qr-code/SKILL.md`

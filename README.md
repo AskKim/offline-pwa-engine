@@ -23,6 +23,10 @@ Optional capabilities are opt-in through their own subpaths. They are not export
 | Capability | Subpath |
 | --- | --- |
 | QR codecs | `@askkim/pedigree-engine/engine/primitives/qrCodec` |
+| QR decoder | `@askkim/pedigree-engine/engine/primitives/qrDecoder` |
+| QR payload budget | `@askkim/pedigree-engine/engine/primitives/qrPayloadBudget` |
+| QR scanner core | `@askkim/pedigree-engine/features/qr-scanner` |
+| QR scanner browser adapter | `@askkim/pedigree-engine/features/qr-scanner/browser` |
 | OCR | `@askkim/pedigree-engine/features/ocr-parser` |
 | Google Calendar auth | `@askkim/pedigree-engine/features/google-calendar` |
 | OPFS SQLite | `@askkim/pedigree-engine/engine/storage/sqliteOpfsVfsAdapter` (and `.../sqliteOpfsVfsLoader`) |

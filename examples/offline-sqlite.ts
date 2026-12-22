@@ -6,6 +6,10 @@
  */
 import { MemoryStorageAdapter } from '@engine/storage/browserStorageAdapters';
 
+/**
+ * Use when you want a minimal offline storage read/write using the documented storage subpath.
+ * Needs no arguments; returns the stored value or null when it is missing.
+ */
 export async function runOfflineStorageExample(): Promise<string | null> {
   const adapter = new MemoryStorageAdapter();
   await adapter.initialize();

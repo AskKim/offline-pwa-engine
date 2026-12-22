@@ -24,6 +24,9 @@
       "@engine": [
         "./src/engine"
       ],
+      "@features/qr-scanner/browser": [
+        "./src/features/qr-scanner/qrScannerBrowser.ts"
+      ],
       "@features/*": [
         "./src/features/*"
       ],
