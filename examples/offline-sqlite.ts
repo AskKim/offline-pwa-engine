@@ -14,5 +14,6 @@ export async function runOfflineStorageExample(): Promise<string | null> {
   const adapter = new MemoryStorageAdapter();
   await adapter.initialize();
   await adapter.setItem('demo:key', 'hello-offline');
-  return adapter.getItem('demo:key');
+  const value = await adapter.getItem('demo:key');
+  return typeof value === 'string' ? value : null;
 }

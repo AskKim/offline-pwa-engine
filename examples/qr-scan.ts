@@ -7,7 +7,7 @@
 import { encodeQrMatrix } from '@engine/primitives/qrCodec';
 import { measureQrPayload } from '@engine/primitives/qrPayloadBudget';
 import { scanQrImage } from '@features/qr-scanner';
-import { createQrBrowserAdapter } from '@features/qr-scanner/browser';
+import { createQrBrowserAdapter } from '@features/qr-scanner/qrScannerBrowser';
 
 function rasterizeMatrix(modules: boolean[][], scale = 3, quietZone = 4) {
   const moduleSize = modules.length;
@@ -51,7 +51,8 @@ export function runQrScanExample(text: string): {
   const frame = rasterizeMatrix(matrix.modules);
   const outcome = scanQrImage(frame, { now: () => 0 });
   if (outcome.status !== 'found') {
-    throw new Error(`QR scan failed: ${outcome.error.message}`);
+    const message = outcome.error ? outcome.error.message : outcome.status;
+    throw new Error(`QR scan failed: ${message}`);
   }
   return {
     text: outcome.result.text,
