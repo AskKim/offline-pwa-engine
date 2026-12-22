@@ -1,14 +1,20 @@
 # offline-pwa-engine
 
-The home of the offline PWA engine for The Free Pedigree Project.
+An open-source **offline-first web app engine** with **local SQLite**, **ES2018 older-device support**, **zero CDN** runtime dependencies, and a matching **Android APK wrapper** contract.
 
-This repo is the React-free engine: the domain, storage, import/export and other logic with no React and no Pedigree app shell. It serves the Pedigree app and any other app that wants an offline-first engine.
+`offline-pwa-engine` is React-free and content-agnostic (`@engine/*` and `@features/*`), with optional React hooks isolated under `./react/*`.
 
-No code yet. The engine extraction (V4) comes here later, after the V3 tag.
+## Why This Instead of Canned APK Builders / What This Is Not
 
-## Sanitize before you write
+| Pain Point | How This Engine Solves It |
+| --- | --- |
+| Google OAuth blocked inside WebViews | Real Google OAuth through **Chrome Custom Tabs** via the documented Android bridge contract |
+| Wrapper-locked file exports & share sheets | Native file save and OS share pass-through behind `IPlatformBridge` |
+| Data wiped after 7 days in browser storage | **Offline SQLite** persistence (`opfs-sahpool` / `sql.js` / IndexedDB / native bridge fallback) |
+| Paywalled wrapper basics | Open-source wrapper contract and build config with no per-seat or feature paywall |
+| Hosted cloud dependency | **Zero CDN** runtime assets and full offline operation |
 
-This repo is public. No keys, no tokens, no passwords, no email addresses (the GitHub noreply address is the only one allowed), no private keeper data.
+**What this is not:** It is not a hosted SaaS backend, not a no-code drag-and-drop builder, and not a proprietary app-store wrapper.
 
 ## Optional subpaths
 
@@ -21,4 +27,20 @@ Optional capabilities are opt-in through their own subpaths. They are not export
 | Google Calendar auth | `@askkim/pedigree-engine/features/google-calendar` |
 | OPFS SQLite | `@askkim/pedigree-engine/engine/storage/sqliteOpfsVfsAdapter` (and `.../sqliteOpfsVfsLoader`) |
 
-Google Drive AppFolder sync is not in this repo yet. It stays in the Pedigree app.
+Google Drive AppFolder sync stays in the Pedigree app repository.
+
+## Quick Verification
+
+```bash
+npm ci && npm run typecheck && npm run test
+```
+
+## What This License Means for You
+
+- **Outbound (`AGPL-3.0-or-later`, [`LICENSE`](./LICENSE)):** If you modify this engine and serve users over a network, you must share the modified source under `AGPL-3.0-or-later`.
+- **Inbound contributions (`Apache-2.0` option, [`LICENSE-APACHE`](./LICENSE-APACHE), [`CONTRIBUTING.md`](./CONTRIBUTING.md), [`NOTICE`](./NOTICE)):** Contributors grant an inbound `Apache-2.0` option (including patent grant) so public-interest interoperability needs no per-partner agreement.
+- **Name and branding:** Project names and branding are not licensed by the code licences.
+
+## Sanitize before you write
+
+This repo is public. No keys, no tokens, no passwords, no email addresses (the GitHub noreply address is the only one allowed), no private keeper data.
