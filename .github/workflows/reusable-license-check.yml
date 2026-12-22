@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2024-2026 AskKim
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# PART 1 — FOR HUMANS: Checks that the repository has a matching open-source `LICENSE` file (and
+#   optionally checks SPDX headers in source files).
+# PART 2 — FOR AI / DEVELOPERS: Reusable license & SPDX header verifier. Adjust `license-id`,
+#   `expected-text`, `check-headers`, `source-dirs`, and `dual-licence` via caller inputs.
+
+name: Reusable Open-Source License Check
+
+on:
+  workflow_call:
+    inputs:
+      license-id:
+        description: Expected licence family, e.g. AGPL-3.0
+        type: string
+        default: "AGPL-3.0"
+      expected-text:
+        description: Substring the LICENSE file must contain; empty derives it from license-id
+        type: string
+        default: ""
+      check-headers:
+        description: Require the SPDX header in every source file
+        type: boolean
+        default: false
+      header-substring:
+        description: Header text required when check-headers is on
+        type: string
+        default: "SPDX-License-Identifier: AGPL-3.0"
+      source-dirs:
+        description: Comma-separated directories scanned for headers
+        type: string
+        default: "src"
+      dual-licence:
+        description: Require LICENSE-APACHE and NOTICE to keep stating the AGPL-3.0-or-later + Apache-2.0 terms
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify-license:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify LICENSE File & Optional Source Headers
+        shell: bash
+        env:
+          LICENSE_ID: ${{ inputs.license-id }}
+          EXPECTED_TEXT: ${{ inputs.expected-text }}
+          CHECK_HEADERS: ${{ inputs.check-headers }}
+          HEADER_STR: ${{ inputs.header-substring }}
+          SRC_DIRS: ${{ inputs.source-dirs }}
+          DUAL_LICENCE: ${{ inputs.dual-licence }}
+        run: |
+          set -euo pipefail
+          if [ ! -f LICENSE ]; then
+            echo "::error::No LICENSE file at the repository root."
+            exit 1
+          fi
+
+          EXPECTED="$EXPECTED_TEXT"
+          case "$LICENSE_ID" in
+            AGPL-3.0) [ -n "$EXPECTED" ] || EXPECTED="GNU AFFERO GENERAL PUBLIC LICENSE" ;;
+            GPL-3.0)  [ -n "$EXPECTED" ] || EXPECTED="GNU GENERAL PUBLIC LICENSE" ;;
+            MIT)      [ -n "$EXPECTED" ] || EXPECTED="MIT License" ;;
+            Apache-2.0) [ -n "$EXPECTED" ] || EXPECTED="Apache License" ;;
+          esac
+
+          if [ -n "$EXPECTED" ] && ! grep -q "$EXPECTED" LICENSE; then
+            echo "::error::LICENSE does not contain \"$EXPECTED\" (declared $LICENSE_ID)."
+            exit 1
+          fi
+          echo "LICENSE matches $LICENSE_ID."
+
+          if [ "$DUAL_LICENCE" = "true" ]; then
+            dual_fail=0
+            for required in LICENSE-APACHE NOTICE; do
+              if [ ! -f "$required" ]; then
+                echo "::error::Missing $required — the dual licence (AGPL-3.0-or-later + Apache-2.0) is a project requirement."
+                dual_fail=1
+              fi
+            done
+            if [ -f LICENSE-APACHE ]; then
+              if ! grep -q "Apache License" LICENSE-APACHE; then
+                echo "::error::LICENSE-APACHE no longer contains the Apache License text."
+                dual_fail=1
+              fi
+              if ! grep -q "Version 2.0" LICENSE-APACHE; then
+                echo "::error::LICENSE-APACHE no longer names Apache License Version 2.0."
+                dual_fail=1
+              fi
+            fi
+            if [ -f NOTICE ]; then
+              if ! grep -q "AGPL-3.0-or-later" NOTICE; then
+                echo "::error::NOTICE no longer states AGPL-3.0-or-later."
+                dual_fail=1
+              fi
+              if ! grep -q "Apache-2.0" NOTICE; then
+                echo "::error::NOTICE no longer states the Apache-2.0 option."
+                dual_fail=1
+              fi
+            fi
+            if [ "$dual_fail" -ne 0 ]; then
+              exit 1
+            fi
+            echo "Dual licence: LICENSE-APACHE and NOTICE state the AGPL-3.0-or-later + Apache-2.0 terms."
+          fi
+
+          if [ "$CHECK_HEADERS" != "true" ]; then
+            echo "Header check disabled."
+            exit 0
+          fi
+
+          MISSING=""
+          for DIR in ${SRC_DIRS//,/ }; do
+            [ -d "$DIR" ] || continue
+            FOUND=$(find "$DIR" -type f \( -name "*.ts" -o -name "*.tsx" -o -name "*.kt" \) \
+              ! -path "*/node_modules/*" ! -name "*.d.ts" -exec grep -L "$HEADER_STR" {} + || true)
+            if [ -n "$FOUND" ]; then
+              MISSING="${MISSING}${MISSING:+$'\n'}${FOUND}"
+            fi
+          done
+
+          if [ -n "$MISSING" ]; then
+            echo "::error::Files missing the SPDX header:"
+            echo "$MISSING"
+            exit 1
+          fi
+          echo "Every scanned source file carries the SPDX header."
