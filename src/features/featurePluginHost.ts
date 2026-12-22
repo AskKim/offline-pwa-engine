@@ -64,21 +64,28 @@ export function createFeaturePluginHost(options: FeaturePluginHostOptions): IFea
     },
 
     async unregister(id: string): Promise<boolean> {
-      const existing = modules.get(id);
+      const key = id.trim();
+      const existing = modules.get(key);
       if (!existing) {
         return false;
       }
-      if (enabledIds.has(id)) {
-        enabledIds.delete(id);
-        await existing.dispose?.();
+      try {
+        if (enabledIds.has(key)) {
+          enabledIds.delete(key);
+          await existing.dispose?.();
+        }
+      } finally {
+        modules.delete(key);
       }
-      modules.delete(id);
       return true;
     },
 
     async initializeAll(signal?: AbortSignal): Promise<void> {
       const capabilities = await options.bridge.detectCapabilities();
       for (const [id, module] of modules.entries()) {
+        if (signal?.aborted) {
+          break;
+        }
         if (enabledIds.has(id)) {
           continue;
         }
@@ -103,8 +110,21 @@ export function createFeaturePluginHost(options: FeaturePluginHostOptions): IFea
           diagnostics,
           eventBus: options.eventBus,
         };
-        await module.initialize(context);
-        enabledIds.add(id);
+        try {
+          await module.initialize(context);
+          enabledIds.add(id);
+        } catch (error) {
+          diagnostics.log({
+            level: 'error',
+            category: 'feature-plugin-host',
+            message: `Failed to initialize feature "${id}": ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            context: {
+              featureId: id,
+            },
+          });
+        }
       }
     },
 
@@ -115,7 +135,20 @@ export function createFeaturePluginHost(options: FeaturePluginHostOptions): IFea
           continue;
         }
         enabledIds.delete(id);
-        await module.dispose?.();
+        try {
+          await module.dispose?.();
+        } catch (error) {
+          diagnostics.log({
+            level: 'error',
+            category: 'feature-plugin-host',
+            message: `Failed to dispose feature "${id}": ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            context: {
+              featureId: id,
+            },
+          });
+        }
       }
     },
 
@@ -124,7 +157,7 @@ export function createFeaturePluginHost(options: FeaturePluginHostOptions): IFea
     },
 
     isEnabled(id: string): boolean {
-      return enabledIds.has(id);
+      return enabledIds.has(id.trim());
     },
   };
 }

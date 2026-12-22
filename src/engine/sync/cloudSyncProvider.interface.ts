@@ -58,11 +58,11 @@ export function createCloudSyncProviderRegistry(): ICloudSyncProviderRegistry {
     },
 
     unregister(id: string): boolean {
-      return providers.delete(id);
+      return providers.delete(id.trim());
     },
 
     get(id: string): ICloudSyncProvider | undefined {
-      return providers.get(id);
+      return providers.get(id.trim());
     },
 
     list(): readonly ICloudSyncProvider[] {

@@ -127,4 +127,48 @@ describe('createFeaturePluginHost', () => {
     expect(disposeB).toHaveBeenCalledTimes(1);
     expect(host.isEnabled('mod-b')).toBe(false);
   });
+
+  it('isolates initialize/dispose errors, respects AbortSignal, and trims lookup ids', async () => {
+    const diagnostics = createBufferedDiagnosticSink();
+    const host = createFeaturePluginHost({
+      bridge: { detectCapabilities: async () => makeCapabilities() },
+      diagnostics: diagnostics.sink,
+    });
+
+    const failingInit = vi.fn(async () => {
+      throw new Error('boom-init');
+    });
+    const healthyInit = vi.fn(async () => {});
+    const failingDispose = vi.fn(async () => {
+      throw new Error('boom-dispose');
+    });
+    const healthyDispose = vi.fn(async () => {});
+
+    host.register(makeModule(' broken ', undefined, { initialize: failingInit }));
+    host.register(makeModule('healthy-a', undefined, { initialize: healthyInit, dispose: failingDispose }));
+    host.register(makeModule('healthy-b', undefined, { dispose: healthyDispose }));
+
+    await host.initializeAll();
+
+    expect(host.isEnabled('broken')).toBe(false);
+    expect(host.isEnabled(' healthy-a ')).toBe(true);
+    expect(host.isEnabled('healthy-b')).toBe(true);
+
+    await host.disposeAll();
+    expect(failingDispose).toHaveBeenCalledTimes(1);
+    expect(healthyDispose).toHaveBeenCalledTimes(1);
+    expect(host.isEnabled('healthy-a')).toBe(false);
+    expect(host.isEnabled('healthy-b')).toBe(false);
+
+    const errors = diagnostics.entries().filter((e) => e.level === 'error');
+    expect(errors.some((e) => e.message.includes('boom-init'))).toBe(true);
+    expect(errors.some((e) => e.message.includes('boom-dispose'))).toBe(true);
+
+    const controller = new AbortController();
+    controller.abort();
+    await host.initializeAll(controller.signal);
+    expect(host.isEnabled('healthy-a')).toBe(false);
+
+    expect(await host.unregister(' broken ')).toBe(true);
+  });
 });

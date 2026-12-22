@@ -54,11 +54,16 @@ describe('createCloudSyncProviderRegistry', () => {
     expect(registry.list().map((p) => p.id)).toEqual(['webdav']);
   });
 
-  it('rejects duplicate or empty provider ids', () => {
+  it('rejects duplicate or empty provider ids and trims lookup ids', () => {
     const registry = createCloudSyncProviderRegistry();
-    registry.register(makeProvider('icloud'));
+    const icloud = makeProvider(' icloud ');
+    registry.register(icloud);
 
+    expect(registry.get('icloud')).toBe(icloud);
+    expect(registry.get(' icloud ')).toBe(icloud);
     expect(() => registry.register(makeProvider('icloud'))).toThrow(/already registered/i);
     expect(() => registry.register(makeProvider('   '))).toThrow(/non-empty id/i);
+    expect(registry.unregister(' icloud ')).toBe(true);
+    expect(registry.get('icloud')).toBeUndefined();
   });
 });
