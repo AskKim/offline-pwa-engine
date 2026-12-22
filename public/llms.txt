@@ -1,0 +1,25 @@
+# offline-pwa-engine — LLM & Agent Index
+
+> React-free, ES2018-compatible offline-first web app engine with local SQLite (`opfs-sahpool` / `sql.js` / IndexedDB / native bridge), zero CDN runtime dependencies, and an Android WebView bridge contract.
+
+## Repositories
+- Engine: https://github.com/AskKim/offline-pwa-engine
+- Starter: https://github.com/AskKim/offline-pwa-starter
+- Android Bridge Contract (in Pedigree home repo): https://github.com/AskKim/Pedigree/blob/main/android-wrapper/BRIDGE_CONTRACT.md
+
+## Public Exports (`package.json`)
+- `.` / `./engine` -> `src/engine/index.ts` (storage interfaces, bridge contracts, primitives, codecs, sync)
+- `./engine/*` -> `src/engine/*` (opt-in subpaths, e.g. `./engine/primitives/qrCodec`, `./engine/storage/sqliteOpfsVfsAdapter`)
+- `./features` -> `src/features/index.ts` (feature module contract)
+- `./features/*` -> `src/features/*` (opt-in features: `backup-vault`, `csv-importer`, `csv-exporter`, `document-export`, `google-calendar`, `ics-calendar`, `ocr-parser`, `reminders`, `viewport`)
+- `./react/*` -> `src/utils/*.ts` (opt-in React hooks: `useAccessibleDialog`, `useActionNotice`, `useAsyncSubmitLock`, `useKeyboardInset`, `useVirtualWindow`)
+
+## Examples
+- `examples/offline-sqlite.ts` — Offline `IStorageAdapter` read/write
+- `examples/ocr-pass.ts` — Standalone OCR text pipeline (`./features/ocr-parser`)
+- `examples/qr-scan.ts` — Standalone QR payload codec (`./engine/primitives/qrCodec`)
+- `examples/android-bridge.ts` — Native bridge capability check (`./engine/bridge/platformBridge`)
+
+## Recipes (`skills/`)
+- `skills/add-offline-sqlite-screen/SKILL.md`
+- `skills/wire-android-bridge-action/SKILL.md`
