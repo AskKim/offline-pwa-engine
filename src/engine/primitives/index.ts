@@ -13,7 +13,6 @@ export * from './randomToken';
 export * from './jsonStream';
 export * from './sanitization';
 export * from './themeColor';
-export * from './qrCodec';
 export * from './genericSync';
 export * from './genericRegistries';
 export * from './deviceCapabilityProfile';

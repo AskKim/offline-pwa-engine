@@ -53,3 +53,12 @@ What each gate protects, and what it fails on, is documented in
 - **Three-Layer Boundaries:** Keep `src/engine/` free of livestock/pedigree terms, avoid cross-feature sibling imports in `src/features/`, and never import from `/import/` or `/old/`.
 - **Improvement Logging:** Register significant functional, boot, storage, memory, or packaging changes in `src/domain/improvements/registry-part-*.ts`. Both of those ledgers are retired: a settled choice, prompt guardrails included, is one `soft`/`rule`/`gated` row in `docs/decisions/decisions.json`, gated by `npm run verify:decisions` (also run in CI) — routine prompt edit history lives in git.
 - **Pull Requests:** Complete the contributor license checkbox in [`.github/pull_request_template.md`](./.github/pull_request_template.md).
+
+### Semantic Versioning
+This package follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
+- **MAJOR** for a breaking public API or export change.
+- **MINOR** for a backward-compatible feature or new documented subpath.
+- **PATCH** for a backward-compatible fix.
+
+Record every user-visible change in [CHANGELOG.md](./CHANGELOG.md). Publishing to npm is out of scope for the current extraction order; the owner runs releases and tags.
+

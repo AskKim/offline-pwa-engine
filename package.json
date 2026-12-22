@@ -4,6 +4,18 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
+  "files": [
+    "src",
+    "!src/**/__tests__",
+    "!src/**/*.test.ts",
+    "!src/**/*.test.tsx",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "NOTICE",
+    "CONTRIBUTING.md",
+    "DCO",
+    "CHANGELOG.md"
+  ],
   "engines": {
     "node": ">=20"
   },
@@ -27,6 +39,26 @@
     "./features/*": {
       "types": "./src/features/*",
       "import": "./src/features/*"
+    },
+    "./engine/primitives/qrCodec": {
+      "types": "./src/engine/primitives/qrCodec.ts",
+      "import": "./src/engine/primitives/qrCodec.ts"
+    },
+    "./engine/storage/sqliteOpfsVfsAdapter": {
+      "types": "./src/engine/storage/sqliteOpfsVfsAdapter.ts",
+      "import": "./src/engine/storage/sqliteOpfsVfsAdapter.ts"
+    },
+    "./engine/storage/sqliteOpfsVfsLoader": {
+      "types": "./src/engine/storage/sqliteOpfsVfsLoader.ts",
+      "import": "./src/engine/storage/sqliteOpfsVfsLoader.ts"
+    },
+    "./features/google-calendar": {
+      "types": "./src/features/google-calendar/index.ts",
+      "import": "./src/features/google-calendar/index.ts"
+    },
+    "./features/ocr-parser": {
+      "types": "./src/features/ocr-parser/index.ts",
+      "import": "./src/features/ocr-parser/index.ts"
     },
     "./react/useAccessibleDialog": {
       "types": "./src/utils/useAccessibleDialog.ts",
