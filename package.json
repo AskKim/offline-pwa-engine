@@ -44,6 +44,10 @@
       "types": "./src/engine/primitives/qrCodec.ts",
       "import": "./src/engine/primitives/qrCodec.ts"
     },
+    "./engine/primitives/qrDecoder": {
+      "types": "./src/engine/primitives/qrDecoder.ts",
+      "import": "./src/engine/primitives/qrDecoder.ts"
+    },
     "./engine/storage/sqliteOpfsVfsAdapter": {
       "types": "./src/engine/storage/sqliteOpfsVfsAdapter.ts",
       "import": "./src/engine/storage/sqliteOpfsVfsAdapter.ts"
