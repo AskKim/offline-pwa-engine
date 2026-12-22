@@ -23,6 +23,7 @@ import type {
   QrBrowserEnvironment,
   QrBrowserMediaConstraints,
   QrBrowserMediaStreamLike,
+  QrBrowserMediaStreamTrackLike,
   QrBrowserNavigatorLike,
   QrBrowserVideoElementLike,
 } from '../qrScannerBrowser';
@@ -119,7 +120,7 @@ function createFakeDocument(parts: { video?: QrBrowserVideoElementLike; canvas: 
 
 function createFakeStream(trackCount: number) {
   const stops: number[] = [];
-  const tracks = [];
+  const tracks: QrBrowserMediaStreamTrackLike[] = [];
   for (let index = 0; index < trackCount; index += 1) {
     const trackIndex = stops.length;
     stops.push(0);
