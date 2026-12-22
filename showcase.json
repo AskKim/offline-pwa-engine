@@ -1,0 +1,18 @@
+{
+  "apps": [
+    {
+      "name": "The Free Pedigree Project",
+      "purpose": "Offline-first livestock pedigree, genetics, breeding, and care record-keeping PWA.",
+      "liveUrl": "https://askkim.github.io/Pedigree/",
+      "repoUrl": "https://github.com/AskKim/Pedigree",
+      "modulesUsed": ["SQLite", "Android APK Wrapper", "OCR", "Google Drive Sync"]
+    },
+    {
+      "name": "Offline Manual Archive (Planned)",
+      "purpose": "Placeholder slot for a community offline technical manual & field-reference PWA.",
+      "liveUrl": "https://askkim.github.io/offline-pwa-starter/",
+      "repoUrl": "https://github.com/AskKim/offline-pwa-starter",
+      "modulesUsed": ["SQLite"]
+    }
+  ]
+}
