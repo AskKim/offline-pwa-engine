@@ -1,0 +1,97 @@
+{
+  "name": "@askkim/pedigree-engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/engine/index.ts",
+      "import": "./src/engine/index.ts"
+    },
+    "./engine": {
+      "types": "./src/engine/index.ts",
+      "import": "./src/engine/index.ts"
+    },
+    "./engine/*": {
+      "types": "./src/engine/*",
+      "import": "./src/engine/*"
+    },
+    "./features": {
+      "types": "./src/features/index.ts",
+      "import": "./src/features/index.ts"
+    },
+    "./features/*": {
+      "types": "./src/features/*",
+      "import": "./src/features/*"
+    },
+    "./react/useAccessibleDialog": {
+      "types": "./src/utils/useAccessibleDialog.ts",
+      "import": "./src/utils/useAccessibleDialog.ts"
+    },
+    "./react/useVirtualWindow": {
+      "types": "./src/utils/useVirtualWindow.ts",
+      "import": "./src/utils/useVirtualWindow.ts"
+    },
+    "./react/useAsyncSubmitLock": {
+      "types": "./src/utils/useAsyncSubmitLock.ts",
+      "import": "./src/utils/useAsyncSubmitLock.ts"
+    },
+    "./react/useKeyboardInset": {
+      "types": "./src/utils/useKeyboardInset.ts",
+      "import": "./src/utils/useKeyboardInset.ts"
+    },
+    "./react/useActionNotice": {
+      "types": "./src/utils/useActionNotice.ts",
+      "import": "./src/utils/useActionNotice.ts"
+    }
+  },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  },
+  "peerDependencies": {
+    "@sqlite.org/sqlite-wasm": "*",
+    "react": ">=19",
+    "react-dom": ">=19",
+    "sql.js": "^1.17.0"
+  },
+  "peerDependenciesMeta": {
+    "@sqlite.org/sqlite-wasm": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "sql.js": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/sql.js": "^1.16.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "fake-indexeddb": "^6.2.8",
+    "jsdom": "^31.0.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sql.js": "^1.17.0",
+    "@sqlite.org/sqlite-wasm": "^3.55.0-build1"
+  }
+}
