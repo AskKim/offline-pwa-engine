@@ -5,6 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Security: PDF Flate streams inflate through a bounded streaming inflater that stops at the
+  output cap, so a small compressed stream cannot expand into a large allocation (F1, HIGH).
+- Security: ZIP unpacking checks each entry's declared size against the bytes it really
+  produces, so a forged header cannot clip or add data (F7, LOW).
+
 ## [0.1.0-alpha.3] - 2026-12-22
 
 - Initial standalone extraction baseline from the Pedigree modularity split.
