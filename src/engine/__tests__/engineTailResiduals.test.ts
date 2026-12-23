@@ -141,6 +141,28 @@ describe('safeUnzipArchive refusals', () => {
     ).toThrow('expands beyond the 10 B safety limit');
   });
 
+  it('refuses a forged entry size that hides clipped or extra bytes, and still unpacks a normal archive', () => {
+    const content = new Uint8Array(4096);
+    const bytes = archive({ 'backup.json': content });
+    const forged = bytes.slice();
+    const view = new DataView(forged.buffer, forged.byteOffset, forged.byteLength);
+    // Local header: uncompressed size is at offset 22; central directory header at +24.
+    expect(view.getUint32(0, true)).toBe(0x04034b50);
+    const compressedSize = view.getUint32(18, true);
+    const centralOffset =
+      30 + view.getUint16(26, true) + view.getUint16(28, true) + compressedSize;
+    expect(view.getUint32(centralOffset, true)).toBe(0x02014b50);
+    view.setUint32(22, 1000, true);
+    view.setUint32(centralOffset + 24, 1000, true);
+
+    expect(() => safeUnzipArchive(forged, { archiveName: 'herd.zip' })).toThrow(
+      'Entry "backup.json" inside "herd.zip" is damaged: its size does not match its header. Check the backup file.'
+    );
+
+    const normal = safeUnzipArchive(bytes, { archiveName: 'herd.zip' });
+    expect(normal['backup.json'].byteLength).toBe(content.byteLength);
+  });
+
   it('returns only the entries the caller asks for', () => {
     const bytes = archive({
       'animals.json': strToU8('[]'),

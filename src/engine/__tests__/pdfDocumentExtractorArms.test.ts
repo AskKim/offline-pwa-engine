@@ -166,6 +166,23 @@ describe('Engine pdfDocumentExtractor arms', () => {
     expect(deflatePdf.errorMessage).toContain('No searchable text');
   });
 
+  it('refuses a small stream that would expand to many times the cap, for both wrappers', () => {
+    // F1 of the 2026-12-23 security audit: a few kilobytes of deflate can expand to far more
+    // than the 8 MB cap. The streaming inflater must stop at the cap instead of expanding it all.
+    const bomb = new Uint8Array(96 * 1024 * 1024);
+    const zlibPdf = extractPdfDocumentPages(
+      buildPdf(textPageObjects(latin1String(zlibSync(bomb)), '<< /Filter /FlateDecode >>'))
+    );
+    expect(zlibPdf.ok).toBe(false);
+    expect(zlibPdf.errorMessage).toContain('No searchable text');
+
+    const deflatePdf = extractPdfDocumentPages(
+      buildPdf(textPageObjects(latin1String(deflateSync(bomb)), '<< /Filter /FlateDecode >>'))
+    );
+    expect(deflatePdf.ok).toBe(false);
+    expect(deflatePdf.errorMessage).toContain('No searchable text');
+  }, 20_000);
+
   it('trims a carriage return before endstream', () => {
     const pdf = buildPdf([
       '/Type /Catalog',

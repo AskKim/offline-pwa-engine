@@ -11,7 +11,7 @@
  * Zero DOM, zero Node built-ins, zero domain terminology.
  */
 
-import { unzipSync } from 'fflate';
+import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { sanitizePlainText } from '../codecs/csvCells';
 
 export { sanitizeCsvFormulaCell, sanitizePlainText } from '../codecs/csvCells';
@@ -208,60 +208,119 @@ export function safeUnzipArchive(
 
   let entryCount = 0;
   let declaredTotalBytes = 0;
+  let actualTotalBytes = 0;
+  const sanitizedMap: Record<string, Uint8Array> = Object.create(null);
 
-  let unzipped: Record<string, Uint8Array>;
+  class ZipRefusalError extends Error {}
+  const entryDamagedMessage = (entryName: string): string =>
+    `Entry "${sanitizeSingleLineText(entryName, 120)}" inside "${archiveName}" is damaged: its size does not match its header. Check the backup file.`;
+
+  const entries: Array<{
+    name: string;
+    declaredSize: number;
+    actualSize: number;
+    ended: boolean;
+  }> = [];
+
   try {
-    unzipped = unzipSync(bytes, {
-      filter(file) {
-        entryCount++;
-        if (entryCount > maxEntries) {
-          throw new Error(
-            `ZIP archive "${archiveName}" contains more than ${maxEntries.toLocaleString('en-US')} entries and was rejected to prevent resource exhaustion.`
-          );
+    const unzip = new Unzip();
+    unzip.register(UnzipPassThrough);
+    unzip.register(UnzipInflate);
+    unzip.onfile = (file) => {
+      entryCount++;
+      if (entryCount > maxEntries) {
+        throw new ZipRefusalError(
+          `ZIP archive "${archiveName}" contains more than ${maxEntries.toLocaleString('en-US')} entries and was rejected to prevent resource exhaustion.`
+        );
+      }
+      const declaredSize = Number(file.originalSize) || 0;
+      if (declaredSize > maxEntryBytes) {
+        throw new ZipRefusalError(
+          `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" expands to ${formatReadableByteLimit(declaredSize)}, exceeding the ${formatReadableByteLimit(maxEntryBytes)} per-file limit.`
+        );
+      }
+      declaredTotalBytes += declaredSize;
+      if (declaredTotalBytes > maxTotalUncompressedBytes) {
+        throw new ZipRefusalError(
+          `ZIP archive "${archiveName}" expands beyond the ${formatReadableByteLimit(maxTotalUncompressedBytes)} safety limit.`
+        );
+      }
+      const keep = entryFilter ? Boolean(entryFilter(file.name)) : true;
+      const state = { name: file.name, declaredSize, actualSize: 0, ended: false };
+      entries.push(state);
+      const chunks: Uint8Array[] = [];
+      file.ondata = (_err, data, final) => {
+        if (_err) throw _err;
+        if (data && data.byteLength > 0) {
+          state.actualSize += data.byteLength;
+          if (state.actualSize > maxEntryBytes) {
+            throw new ZipRefusalError(
+              `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" exceeds the ${formatReadableByteLimit(maxEntryBytes)} decompressed file limit.`
+            );
+          }
+          if (state.actualSize > declaredSize) {
+            throw new ZipRefusalError(entryDamagedMessage(file.name));
+          }
+          if (keep) chunks.push(data);
         }
-        const declaredSize = Number(file.originalSize) || 0;
-        if (declaredSize > maxEntryBytes) {
-          throw new Error(
-            `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" expands to ${formatReadableByteLimit(declaredSize)}, exceeding the ${formatReadableByteLimit(maxEntryBytes)} per-file limit.`
-          );
+        if (final) {
+          state.ended = true;
+          if (state.actualSize !== declaredSize) {
+            throw new ZipRefusalError(entryDamagedMessage(file.name));
+          }
+          if (keep && isSafeRecordKey(file.name)) {
+            actualTotalBytes += state.actualSize;
+            if (actualTotalBytes > maxTotalUncompressedBytes) {
+              throw new ZipRefusalError(
+                `ZIP archive "${archiveName}" decompressed to more than ${formatReadableByteLimit(maxTotalUncompressedBytes)} and was rejected.`
+              );
+            }
+            const out = new Uint8Array(state.actualSize);
+            let at = 0;
+            for (const chunk of chunks) {
+              out.set(chunk, at);
+              at += chunk.byteLength;
+            }
+            sanitizedMap[file.name] = out;
+          }
         }
-        declaredTotalBytes += declaredSize;
-        if (declaredTotalBytes > maxTotalUncompressedBytes) {
-          throw new Error(
-            `ZIP archive "${archiveName}" expands beyond the ${formatReadableByteLimit(maxTotalUncompressedBytes)} safety limit.`
-          );
-        }
-        return entryFilter ? Boolean(entryFilter(file.name)) : true;
-      },
-    });
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('limit') || err.message.includes('entries'))
-    ) {
-      throw err;
+      };
+      file.start();
+    };
+    unzip.push(bytes, true);
+    for (const entry of entries) {
+      if (!entry.ended || entry.actualSize !== entry.declaredSize) {
+        throw new ZipRefusalError(entryDamagedMessage(entry.name));
+      }
     }
+  } catch (err) {
+    if (err instanceof ZipRefusalError) throw err;
     throw new Error(
       `Could not open ZIP archive "${archiveName}". Ensure the file is a valid, uncorrupted .zip archive.`
     );
   }
 
-  let actualTotalBytes = 0;
-  const sanitizedMap: Record<string, Uint8Array> = Object.create(null);
-  for (const [entryPath, entryBytes] of Object.entries(unzipped)) {
-    if (!isSafeRecordKey(entryPath)) continue;
-    if (entryBytes.byteLength > maxEntryBytes) {
+  // The streaming reader ignores the ZIP footer, so a valid empty archive is the only case with
+  // no local entries and a footer at the end; anything else with no entry is not a ZIP.
+  if (entryCount === 0) {
+    const min = Math.max(0, bytes.byteLength - 65557);
+    let hasEndRecord = false;
+    for (let i = bytes.byteLength - 22; i >= min; i--) {
+      if (
+        bytes[i] === 0x50 &&
+        bytes[i + 1] === 0x4b &&
+        bytes[i + 2] === 0x05 &&
+        bytes[i + 3] === 0x06
+      ) {
+        hasEndRecord = true;
+        break;
+      }
+    }
+    if (!hasEndRecord) {
       throw new Error(
-        `Entry "${sanitizeSingleLineText(entryPath, 120)}" inside "${archiveName}" exceeds the ${formatReadableByteLimit(maxEntryBytes)} decompressed file limit.`
+        `Could not open ZIP archive "${archiveName}". Ensure the file is a valid, uncorrupted .zip archive.`
       );
     }
-    actualTotalBytes += entryBytes.byteLength;
-    if (actualTotalBytes > maxTotalUncompressedBytes) {
-      throw new Error(
-        `ZIP archive "${archiveName}" decompressed to more than ${formatReadableByteLimit(maxTotalUncompressedBytes)} and was rejected.`
-      );
-    }
-    sanitizedMap[entryPath] = entryBytes;
   }
 
   return sanitizedMap;
