@@ -30,29 +30,32 @@ CI checks this on pull requests, which is where third-party contributions arrive
 
 ### Local Setup
 ```bash
-npm ci          # deterministic install from the committed lockfile
-npm run prepare # git hooks that keep rendered ledgers in step; a clone without them can commit a stale one
-npm run dev
+npm ci   # deterministic install from the committed lockfile
 ```
 
 ### Required Pre-PR Checks
-Run the full verification suite plus the build before opening a Pull Request:
+Run the full verification suite before opening a Pull Request:
 ```bash
-npm run verify   # typecheck, tests, coverage floor, registry/prompt/module/layer/
-                 # engine/extraction/Android/contract invariants
-npm run build    # Production Vite PWA build
-npm run verify:chunks   # circular chunk-import ratchet, needs the build output
+npm run verify            # typecheck, tests, and the four gate scripts
+npm run verify:coverage   # the same with the coverage floor
 ```
+CI runs `npm run typecheck`, `npm run test:coverage`, and these four gates:
+- `npx tsx scripts/verify-shareable-identifiers.ts`
+- `npx tsx scripts/verify-opt-in-exports.ts`
+- `npx tsx scripts/verify-readme-claims.ts`
+- `npx tsx scripts/verify-agent-entry.ts`
 
-What each gate protects, and what it fails on, is documented in
+`npx tsx scripts/verify-pages-showcase.ts` is a standalone check for `showcase.json` and Pages subpath isolation. It is not part of `verify` or CI; run it when `showcase.json` or `public/` changes.
+
+What each gate proves, and what it fails on, is documented in
 [scripts/README.md](./scripts/README.md).
 
 ### Engineering Guardrails
-- **React PWA Only:** The web app (`src/`) must always remain React + Vite + TypeScript; `android-wrapper/` is strictly a thin Kotlin WebView shell.
+- **React-free framework:** `src/engine/` and `src/features/` must never import `react`, `react-dom` or `lucide-react`. Optional React hooks live in `src/utils/` behind `./react/*` exports.
+- **No cross-feature imports:** a feature under `src/features/<name>/` must never import a sibling feature.
+- **Zero domain leakage:** no livestock, pedigree or app-specific terms; keep stored identifiers behind configurable parameters.
 - **Strict Types:** Do not suppress TypeScript errors with `as any`, `@ts-ignore`, or `@ts-expect-error`.
-- **Three-Layer Boundaries:** Keep `src/engine/` free of livestock/pedigree terms, avoid cross-feature sibling imports in `src/features/`, and never import from `/import/` or `/old/`.
-- **Improvement Logging:** Register significant functional, boot, storage, memory, or packaging changes in `src/domain/improvements/registry-part-*.ts`. Both of those ledgers are retired: a settled choice, prompt guardrails included, is one `soft`/`rule`/`gated` row in `docs/decisions/decisions.json`, gated by `npm run verify:decisions` (also run in CI) — routine prompt edit history lives in git.
-- **Pull Requests:** Complete the contributor license checkbox in [`.github/pull_request_template.md`](./.github/pull_request_template.md).
+- **ES2018 target and zero CDN:** keep `tsconfig.json` at `ES2018` (`types: []`) and gate modern OPFS/WASM behind runtime probes.
 
 ### Semantic Versioning
 This package follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
@@ -60,5 +63,4 @@ This package follows Semantic Versioning (`MAJOR.MINOR.PATCH`):
 - **MINOR** for a backward-compatible feature or new documented subpath.
 - **PATCH** for a backward-compatible fix.
 
-Record every user-visible change in [CHANGELOG.md](./CHANGELOG.md). Publishing to npm is out of scope for the current extraction order; the owner runs releases and tags.
-
+Record every user-visible change in [CHANGELOG.md](./CHANGELOG.md). The owner runs releases and tags. Publishing runs from a published GitHub Release through [.github/workflows/npm-publish.yml](./.github/workflows/npm-publish.yml).
