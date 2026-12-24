@@ -469,7 +469,7 @@ export async function removeOpfsEntrySafe(dir: OpfsDirectoryHandle, name: string
   }
 }
 
-function sliceUtf16Safe(
+export function sliceUtf16Safe(
   text: string,
   start: number,
   maxChars: number

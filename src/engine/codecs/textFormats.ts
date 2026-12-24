@@ -43,6 +43,21 @@ export function formatIcsAlarmTrigger(minutesBefore: number): string {
   return `-PT${safeMinutes}M`;
 }
 
+/** Formats an RFC 5545 UTC timestamp from an ISO instant; a zone-less value stays literal. */
+export function formatUtcStamp(isoUtc?: string): string {
+  const source = isoUtc || new Date().toISOString();
+  // A value carrying an offset (`…+02:00`) or a zone is a real instant: convert it to UTC before
+  // stripping separators, otherwise the stamp claims UTC while keeping the caller's local hour.
+  if (/(?:[+-]\d{2}:\d{2}|Z)$/.test(source)) {
+    const parsed = new Date(source);
+    if (Number.isFinite(parsed.getTime())) {
+      return parsed.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+    }
+  }
+  const clean = source.replace(/[-:]/g, '').replace(/\.\d+/, '');
+  return clean.endsWith('Z') ? clean : `${clean}Z`;
+}
+
 /** RFC 5545 §3.1 caps a content line at 75 octets, excluding its CRLF. */
 export const ICS_MAX_CONTENT_LINE_OCTETS = 75;
 
