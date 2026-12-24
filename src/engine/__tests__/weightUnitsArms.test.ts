@@ -8,7 +8,7 @@
  *
  * PART 2 — FOR AI / DEVELOPERS:
  *
- * Row M5 E7 of `docs/plans/workorder-coverage-repo-sweep-3.yaml`. The file has no string parser and no
+ * Row M5 E7 of the coverage sweep plan. The file has no string parser and no
  * unit words, so the row's three parser-shaped phrases do not apply here; these three cases cover the
  * seven dark statements instead: the early-return guards in `gramsFromPounds`, `gramsFromPoundsOunces`,
  * `gramsFromOunces` and `gramsFromKilograms`, plus the two reverse conversions.

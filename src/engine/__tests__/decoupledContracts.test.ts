@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Unit & Contract Tests for Decoupled Storage, Bridge, and Feature Interfaces
- * (`src/domain/__tests__/decoupledContracts.test.ts`).
+ * (`src/engine/__tests__/decoupledContracts.test.ts`).
  */
 
 import { describe, expect, it, vi } from 'vitest';

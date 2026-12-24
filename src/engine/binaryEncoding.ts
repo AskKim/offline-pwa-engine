@@ -151,6 +151,15 @@ export function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** Copies the low byte of each UTF-16 code unit into a new byte array (Latin-1 / ASCII view). */
+export function latin1StringToBytes(str: string): Uint8Array {
+  const out = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    out[i] = str.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
 /**
  * Pure TypeScript base64 string -> `Uint8Array` decoder.
  */

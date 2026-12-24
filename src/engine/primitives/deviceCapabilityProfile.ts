@@ -24,8 +24,8 @@ export type BrowserWarningEngine = 'ios' | 'safari' | 'chrome' | 'firefox' | 'an
 
 /**
  * The browser-engine floor versions the compatibility assessment compares against, exported so the
- * numbers have one name the app and `scripts/verify-browser-floor.ts` both import instead of the
- * gate reading comparison text.
+ * numbers have one name the app and its browser-floor gate both import instead of the gate reading
+ * comparison text.
  */
 export const BROWSER_WARNING_FLOORS: Readonly<Record<BrowserWarningEngine, number>> = {
   ios: 15,

@@ -12,8 +12,8 @@
  * `@sqlite.org/sqlite-wasm`, with `clearOnInit: false` so a failed or fresh open can never wipe an
  * existing pool. The package is loaded only inside `initialize()` through `await import()`; no
  * static import of the package or of this module is allowed (`verify:layers`, S5). The wasm binary
- * is served from `public/sqlite-wasm/sqlite3.wasm` with no CDN fallback, and its URL follows
- * `import.meta.env.BASE_URL` for subpath builds.
+ * is served as `sqlite3.wasm` from the consuming app's public `sqlite-wasm` folder with no CDN
+ * fallback, and its URL follows `import.meta.env.BASE_URL` for subpath builds.
  *
  * The pool stores one SQLite database (`/<namespace>.sqlite`) with a single `kv_store` table:
  * `key TEXT PRIMARY KEY, value BLOB NOT NULL, encoding TEXT NOT NULL` (`utf8` or `binary`).

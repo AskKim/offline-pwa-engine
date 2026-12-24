@@ -8,7 +8,7 @@
  * PART 2 — FOR AI / DEVELOPERS:
  *
  * Minimal ambient `ImportMeta.env` shape for the standalone framework profile
- * (`tsconfig.engine.json` sets `"types": []`). The fields match Vite's `ImportMetaEnv` base
+ * (`tsconfig.json` sets `"types": []`). The fields match Vite's `ImportMetaEnv` base
  * members so merging with `vite/client` in the app profile stays clean.
  */
 

@@ -36,8 +36,9 @@ The roles:
 
 - **Pool driver** (`opfs`, and `sqlite-wasm` over OPFS): holds the raw database image in the
   origin-private file system. `sqliteOpfsVfsAdapter.ts` is the `opfs-sahpool` driver over
-  `@sqlite.org/sqlite-wasm`; its wasm binary is served from `public/sqlite-wasm/sqlite3.wasm` with
-  no CDN fallback, and the driver is reached only by `await import()` inside the probe branch of
+  `@sqlite.org/sqlite-wasm`; its wasm binary is served as `sqlite3.wasm` from the consuming app's
+  public `sqlite-wasm` folder with no CDN fallback, and the driver is reached only by `await import()`
+  inside the probe branch of
   `sqliteOpfsVfsLoader.ts` (`verify:layers` refuses static imports of it or the package).
 - **sql.js driver** (`sqlite-wasm`): runs SQLite in WebAssembly over a backing store.
 - **Other drivers** (`memory`, `indexeddb`, `native-bridge`): fallback or platform-specific stores.

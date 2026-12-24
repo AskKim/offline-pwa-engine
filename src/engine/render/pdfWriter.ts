@@ -18,6 +18,10 @@
  * WinAnsi lacks (Ł, Đ, Ā) fold to the letter they read as.
  */
 
+import { latin1StringToBytes as encodeAsciiBytes } from '../binaryEncoding';
+
+export { encodeAsciiBytes };
+
 export interface PdfObject {
   id: number;
   bytes: Uint8Array;
@@ -236,14 +240,6 @@ export function wrapPdfLines(
     pushTruncated(current);
   }
   return lines.slice(0, maxLines);
-}
-
-export function encodeAsciiBytes(str: string): Uint8Array {
-  const out = new Uint8Array(str.length);
-  for (let i = 0; i < str.length; i++) {
-    out[i] = str.charCodeAt(i) & 0xff;
-  }
-  return out;
 }
 
 export function concatUint8Arrays(chunks: Uint8Array[]): Uint8Array {

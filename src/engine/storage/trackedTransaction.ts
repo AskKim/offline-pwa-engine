@@ -5,7 +5,7 @@
  * PART 1 — FOR HUMANS: One runner for IndexedDB transactions, so each storage module states what it writes and what a failure means instead of wiring the transaction's three arms again.
  * PART 2 — FOR AI / DEVELOPERS:
  *
- * Moved verbatim out of `src/storage/localSyncChannels.ts` (IMP-501's runner) into `@engine/storage`
+ * Moved verbatim out of the app's local sync channels module (IMP-501's runner) into `@engine/storage`
  * so domain storage and the engine adapters can share it without a storage→storage edge. The
  * additions are the optional `valueAtComplete`, which produces the result once the transaction
  * commits, and the optional `errorMessage`: some sites reject a failed transaction with their own

@@ -8,14 +8,14 @@
  *
  * Bridge conformance (`@engine/bridge/__tests__/bridgeConformance.test.ts`).
  *
- * This is the executable copy of the wire contract that `android-wrapper/README.md`,
- * `apple-wrapper/BRIDGE_CONTRACT.md` and `ios-wrapper/BRIDGE_CONTRACT.md` describe by hand, and that
- * `scripts/verify-android.ts` points at. It runs the content-agnostic `PlatformBridge` against a fake
+ * This is the executable copy of the wire contract that the Android, Apple and iOS wrapper bridge
+ * contracts describe by hand, and that the app's bridge check points at. It runs the content-agnostic
+ * `PlatformBridge` against a fake
  * native host: one `AndroidBridge` object posting WebMessage frames, one `webkit.messageHandlers`
  * object answering Swift-style replies.
  *
  * The origin half of the same contract belongs to the receiving side, which is the app-side shell
- * adapter, so it is asserted in `src/native/pedigreeBridge.test.ts`. This file stays domain-free:
+ * adapter, so it is asserted in the app-side bridge test. This file stays domain-free:
  * `@engine` may not name a domain (an existing gate checks that).
  *
  * Each case asserts something the bridge suites did not: the engine bridge's Android export,

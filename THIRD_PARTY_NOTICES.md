@@ -7,7 +7,8 @@ service: <https://github.com/AskKim/Pedigree>.
 
 This file lists the third-party components distributed with the app and their licences. It is
 generated from `package-lock.json` (production dependency tree, 100 packages at the time of writing).
-Each component remains under its own licence; nothing here relicenses it.
+Each component remains under its own licence; nothing here relicenses it. Paths described below are
+in the AskKim/Pedigree app repository, not in this standalone engine package.
 
 ## Third-Party Components
 
@@ -119,26 +120,26 @@ Each component remains under its own licence; nothing here relicenses it.
 
 - **sql.js** (MIT) ships the SQLite WebAssembly build the app uses for its local database.
 - **@sqlite.org/sqlite-wasm** (Apache-2.0) ships the SQLite WebAssembly build used by the OPFS SAH-pool
-  driver, served from `public/sqlite-wasm/sqlite3.wasm` with no CDN fallback.
+  driver, served as `sqlite3.wasm` from the app's public `sqlite-wasm` folder with no CDN fallback.
 - **tesseract.js-core** (Apache-2.0) ships the OCR worker and WebAssembly assets, loaded only when
   the user runs text recognition on an image.
 - **lucide-react** (ISC) provides the bundled SVG icon set.
 - **Fraunces**, **Plus Jakarta Sans** and **JetBrains Mono** — the three brand faces, self-hosted as
-  latin-subset `woff2` files in `public/fonts/` under the **SIL Open Font License 1.1**. The full
-  licence text for all three ships beside them in `public/fonts/OFL.txt`. No font CDN is contacted at
+  latin-subset `woff2` files in the app's public `fonts` folder under the **SIL Open Font License 1.1**.
+  The full licence text for all three ships beside them as `OFL.txt`. No font CDN is contacted at
   runtime; the files are precached and served from the app's own origin.
 
 ## Vendored Runtime Assets
 
-- **`public/ocr/worker.min.js`** — tesseract.js 7.0.0 worker, Apache-2.0.
-- **`public/ocr/tesseract-core-simd-lstm.wasm.js`** — tesseract.js-core 7.0.0 (LSTM SIMD build), Apache-2.0.
-- **`public/ocr/eng.traineddata.gz`** — `@tesseract.js-data/eng` 4.0.0_best_int English model, Apache-2.0.
+- **`worker.min.js`** — tesseract.js 7.0.0 worker, Apache-2.0.
+- **`tesseract-core-simd-lstm.wasm.js`** — tesseract.js-core 7.0.0 (LSTM SIMD build), Apache-2.0.
+- **`eng.traineddata.gz`** — `@tesseract.js-data/eng` 4.0.0_best_int English model, Apache-2.0.
 
-These three files ship in the app origin so the paper-scan OCR path never downloads code or data from
-`cdn.jsdelivr.net` (see `src/storage/ocrEngineAssets.ts`). They are assets of packages already listed
-above, copied rather than added as dependencies, so the package-lock generator does not list them.
-`scripts/hidden-payload-manifest.json` records the same package and version beside each file's hash,
-and `verify:module-hidability` fails when the manifest and this section disagree.
+These three files ship in the app's public OCR folder so the paper-scan OCR path never downloads code
+or data from `cdn.jsdelivr.net`. They are assets of packages already listed above, copied rather than
+added as dependencies, so the package-lock generator does not list them. The app's hidden-payload
+manifest records the same package and version beside each file's hash, and `verify:module-hidability`
+fails when the manifest and this section disagree.
 
 ## Flagged For Review
 

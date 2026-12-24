@@ -2,9 +2,9 @@
  * @license
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * TAURI-STORAGE-KEY-COLON-1: NativeBridgeStorageAdapter scoped keys must pass the Windows bridge
- * validator in `desktop-wrapper/src-tauri/src/shell_naming.rs` (`safe_storage_key`), and a
- * scoped key must round-trip through read, write, delete and list.
+ * TAURI-STORAGE-KEY-COLON-1: NativeBridgeStorageAdapter scoped keys must pass the Windows desktop
+ * wrapper's bridge validator in `shell_naming.rs` (`safe_storage_key`), and a scoped key must
+ * round-trip through read, write, delete and list.
  */
 
 import { describe, expect, it } from 'vitest';

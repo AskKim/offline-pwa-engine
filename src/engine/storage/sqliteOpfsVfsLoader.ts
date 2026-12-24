@@ -11,7 +11,7 @@
  * calls `probeOpfsSahPoolVfs()` and returns `null` when the browser lacks the required OPFS
  * synchronous-access-handle surface; only inside the passing probe branch does it run
  * `await import('./sqliteOpfsVfsAdapter')`. That is why `verify:layers` refuses any static import
- * of the driver or of `@sqlite.org/sqlite-wasm` (S5) and why `scripts/verify-browser-floor.ts`
+ * of the driver or of `@sqlite.org/sqlite-wasm` (S5) and why the app's browser-floor gate
  * records the named driver chunk as the one syntax-floor allowance.
  *
  * Still unreachable from `createResilientStorageAdapter` on purpose: S1 does not change runtime

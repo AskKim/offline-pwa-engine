@@ -13,8 +13,8 @@
  * viewport gets shorter. Safari ignores that meta: the layout viewport keeps its full height and the
  * keyboard is drawn over the page.
  * `window.visualViewport` still reports the covered height, so this hook publishes it as
- * `--kb-inset` on `<html>` and the sheet utilities in `src/index.css` subtract it from their own
- * `dvh` caps. Nothing reads the variable when the viewport is stable, because the inset is 0 then —
+ * `--kb-inset` on `<html>` and the app's sheet stylesheets subtract it from their own `dvh` caps.
+ * Nothing reads the variable when the viewport is stable, because the inset is 0 then —
  * a few pixels of toolbar jitter are deliberately floored to 0 so the layout cannot drift.
  */
 import { useEffect } from 'react';
