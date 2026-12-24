@@ -16,6 +16,8 @@
  * token, and supplies them here.
  */
 
+import { toBase64Url } from '@engine/binaryEncoding';
+
 export const GOOGLE_CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   // Least read scope that returns every event on every calendar; older grants get it on next consent.
@@ -145,14 +147,6 @@ export interface GoogleCalendarTransportOptions {
   /** Throws the host app's offline error when reads and token exchange must stop. */
   assertOnline?: () => void;
   onServerDateHeader?: (dateHeader: string | null | undefined) => void;
-}
-
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /** Reads an id_token's claims; only used to label the connected account. */
