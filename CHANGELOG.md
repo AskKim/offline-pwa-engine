@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Docs: `skills/add-offline-sqlite-screen/SKILL.md` now shows the engine's real storage API (`IndexedDbStorageAdapter` with its options object and `initialize()`), and no longer names an app-side opener, router helper or `npm run build` that the engine does not ship.
+- Docs: `README.md` Quick Verification names Node.js 20 or newer and the config files the commands read; `CONTRIBUTING.md` names this project instead of the consuming app.
+
 ## [0.1.0-alpha.4] - 2026-12-24
 
 - Security: PDF Flate streams inflate through a bounded streaming inflater that stops at the

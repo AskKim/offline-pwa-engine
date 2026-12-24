@@ -1,17 +1,34 @@
 ---
 name: add-offline-sqlite-screen
-description: Add a new offline-first screen backed by IStorageAdapter in a starter app.
+description: Add a new offline-first screen backed by IStorageAdapter in a consuming app.
 ---
 
-# Recipe: Add an Offline SQLite Screen
+# Recipe: Add an Offline Storage Screen
 
-1. Create a storage helper in the consuming app's storage folder, importing `openAppStorage` from its app storage module:
+The engine ships storage adapters. It ships no app storage opener, no router and no lazy-route helper, so the consuming app supplies those. This recipe is the smallest working version.
+
+1. Pick an adapter from the engine's browser storage module. `IndexedDbStorageAdapter` is the usual choice for a browser app. `MemoryStorageAdapter` is good for a first run or a test.
+
    ```ts
-   import { openAppStorage } from './appStorage';
-   export async function saveRecord(key: string, value: unknown): Promise<void> {
-     const { adapter } = await openAppStorage('my_app');
-     await adapter.setItem(key, JSON.stringify(value));
+   import { IndexedDbStorageAdapter } from '@askkim/offline-pwa-engine/engine/storage/browserStorageAdapters';
+   import type { IStorageAdapter } from '@askkim/offline-pwa-engine/engine/storage/storageAdapter.interface';
+
+   let adapterPromise: Promise<IStorageAdapter> | null = null;
+
+   export function openAppStorage(): Promise<IStorageAdapter> {
+     adapterPromise ??= (async () => {
+       const adapter = new IndexedDbStorageAdapter({ dbName: 'my_app' });
+       await adapter.initialize();
+       return adapter;
+     })();
+     return adapterPromise;
    }
    ```
-2. Add a lazy route in the consuming app's router using `AppRouteDescriptor` (`@engine/primitives/appConfig`) and the app's `lazyNamedRoute` helper.
-3. Verify with `npm run typecheck && npm run test && npm run build`.
+
+   The constructor takes one options object: `dbName`, `storeName` and `version`. The default names are `app_core_kv_db`, `kv_entries` and `1`. Read `src/engine/storage/browserStorageAdapters.ts` before you copy this, because the app owns its database name and its migrations.
+
+2. Add a route for the screen in the consuming app's own router. Use the app's route type and its own lazy-loading helper, if it has one.
+
+3. Read and write only through the adapter. `setItem(key, value)` and `getItem(key)` are both async, and a value is a `string` or a `Uint8Array`. Call `initialize()` once before the first read or write.
+
+4. Verify inside the engine folder with the README commands: `npm ci && npm run typecheck && npm run test`. The engine has no `npm run build` script.

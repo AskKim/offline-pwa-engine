@@ -35,9 +35,15 @@ Google Drive AppFolder sync stays in the Pedigree app repository.
 
 ## Quick Verification
 
+Requires Node.js 20 or newer. The engine folder on its own is enough: no other folder from a consuming app is needed.
+
+Keep these files beside `package.json`, because the commands below read them: `package-lock.json` (the committed lockfile), `tsconfig.json`, `vitest.config.ts` and `vitest.setup.jsdom.ts`.
+
 ```bash
 npm ci && npm run typecheck && npm run test
 ```
+
+There is no `npm run build` script in the engine. A consuming app owns its own build.
 
 ## What This License Means for You
 
