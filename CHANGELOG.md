@@ -5,10 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.0-alpha.4] - 2026-12-24
+
 - Security: PDF Flate streams inflate through a bounded streaming inflater that stops at the
   output cap, so a small compressed stream cannot expand into a large allocation (F1, HIGH).
 - Security: ZIP unpacking checks each entry's declared size against the bytes it really
   produces, so a forged header cannot clip or add data (F7, LOW).
+- Shared engine helpers: extracted `formatUtcStamp` into `@engine/codecs/icsStamp`, exported
+  `sliceUtf16Safe` from `@engine/storage/opfsStream`, shared `toBase64Url` from
+  `@engine/binaryEncoding`, and shared the latin1 byte helper.
+- CI & Docs: added reusable DCO, license, actionlint, and community ops workflows, and
+  updated `CONTRIBUTING.md` and `scripts/README.md` (including all four gates and standalone
+  showcase check) plus stale doc path fixes.
 
 ## [0.1.0-alpha.3] - 2026-12-22
 
