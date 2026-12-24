@@ -12,12 +12,9 @@ export function formatUtcStamp(isoUtc?: string): string {
   const source = isoUtc || new Date().toISOString();
   // A value carrying an offset (`…+02:00`) or a zone is a real instant: convert it to UTC before
   // stripping separators, otherwise the stamp claims UTC while keeping the caller's local hour.
-  if (/(?:[+-]\d{2}:\d{2}|Z)$/.test(source)) {
-    const parsed = new Date(source);
-    if (Number.isFinite(parsed.getTime())) {
-      return parsed.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
-    }
-  }
-  const clean = source.replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const parsed = new Date(source);
+  const stamped =
+    /(?:[+-]\d{2}:\d{2}|Z)$/.test(source) && !isNaN(+parsed) ? parsed.toISOString() : source;
+  const clean = stamped.replace(/[-:]/g, '').replace(/\.\d+/, '');
   return clean.endsWith('Z') ? clean : `${clean}Z`;
 }
