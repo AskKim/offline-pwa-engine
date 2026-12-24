@@ -21,7 +21,7 @@
  */
 
 import 'fake-indexeddb/auto';
-import { zipSync, strToU8 } from 'fflate';
+import { Zip, ZipPassThrough, zipSync, strToU8 } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import {
   formatReadableByteLimit,
@@ -161,6 +161,57 @@ describe('safeUnzipArchive refusals', () => {
 
     const normal = safeUnzipArchive(bytes, { archiveName: 'herd.zip' });
     expect(normal['backup.json'].byteLength).toBe(content.byteLength);
+  });
+
+  it('accepts a data-descriptor entry with zero local sizes and rejects a central size mismatch', () => {
+    const payload = strToU8('{"ok":true}');
+    const chunks: Uint8Array[] = [];
+    const zip = new Zip((err, chunk) => {
+      if (err) throw err;
+      chunks.push(chunk);
+    });
+    const entry = new ZipPassThrough('backup.json');
+    zip.add(entry);
+    entry.push(payload, true);
+    zip.end();
+    const streamed = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.byteLength, 0));
+    let at = 0;
+    for (const chunk of chunks) {
+      streamed.set(chunk, at);
+      at += chunk.byteLength;
+    }
+    const view = new DataView(streamed.buffer, streamed.byteOffset, streamed.byteLength);
+    // Local header: general purpose bit 3 is set and both local sizes are zero.
+    expect(view.getUint16(6, true) & 0x08).toBe(0x08);
+    expect(view.getUint32(18, true)).toBe(0);
+    expect(view.getUint32(22, true)).toBe(0);
+
+    const unzipped = safeUnzipArchive(streamed, { archiveName: 'streamed.zip' });
+    expect(Array.from(unzipped['backup.json'])).toEqual(Array.from(payload));
+
+    let centralOffset = -1;
+    for (let i = 0; i <= streamed.byteLength - 4; i++) {
+      if (view.getUint32(i, true) === 0x02014b50) {
+        centralOffset = i;
+        break;
+      }
+    }
+    expect(centralOffset).toBeGreaterThan(-1);
+    const tampered = streamed.slice();
+    const tamperedView = new DataView(tampered.buffer, tampered.byteOffset, tampered.byteLength);
+    // Tamper the central directory's uncompressed size so it no longer matches the data.
+    tamperedView.setUint32(centralOffset + 24, payload.byteLength - 1, true);
+    expect(() => safeUnzipArchive(tampered, { archiveName: 'streamed.zip' })).toThrow(
+      'Entry "backup.json" inside "streamed.zip" is damaged: its size does not match its header. Check the backup file.'
+    );
+
+    // Without a usable central directory the archive is refused.
+    const noCentralDirectory = streamed.slice(0, centralOffset);
+    expect(() =>
+      safeUnzipArchive(noCentralDirectory, { archiveName: 'streamed.zip' })
+    ).toThrow(
+      'Could not open ZIP archive "streamed.zip". Ensure the file is a valid, uncorrupted .zip archive.'
+    );
   });
 
   it('returns only the entries the caller asks for', () => {
