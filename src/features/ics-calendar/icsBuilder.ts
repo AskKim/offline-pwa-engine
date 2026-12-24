@@ -11,7 +11,8 @@
  */
 
 import { utf8StringToBytes } from '@engine/binaryEncoding';
-import { escapeIcsText, foldIcsContentLines, formatIcsAlarmTrigger, formatUtcStamp } from '@engine/codecs/textFormats';
+import { formatUtcStamp } from '@engine/codecs/icsStamp';
+import { escapeIcsText, foldIcsContentLines, formatIcsAlarmTrigger } from '@engine/codecs/textFormats';
 import { sha256HexPure } from '@engine/primitives/crypto';
 import {
   sanitizePlainText,
