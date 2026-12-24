@@ -11,7 +11,7 @@
  * Zero DOM, zero Node built-ins, zero domain terminology.
  */
 
-import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
+import { Unzip, UnzipInflate, UnzipPassThrough, strFromU8 } from 'fflate';
 import { sanitizePlainText } from '../codecs/csvCells';
 
 export { sanitizeCsvFormulaCell, sanitizePlainText } from '../codecs/csvCells';
@@ -183,6 +183,58 @@ export interface SafeUnzipOptions {
   entryFilter?: (entryPath: string) => boolean;
 }
 
+interface CentralDirectoryRecord {
+  uncompressedSize: number;
+  crc: number;
+}
+
+function readCentralDirectory(bytes: Uint8Array): Map<string, CentralDirectoryRecord[]> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const min = Math.max(0, bytes.byteLength - 22 - 0xffff);
+  let eocd = -1;
+  for (let i = bytes.byteLength - 22; i >= min; i--) {
+    if (view.getUint32(i, true) !== 0x06054b50) continue;
+    if (i + 22 + view.getUint16(i + 20, true) === bytes.byteLength) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('ZIP archive has no end-of-central-directory record.');
+  const entryCount = view.getUint16(eocd + 10, true);
+  const centralSize = view.getUint32(eocd + 12, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+  const centralEnd = centralOffset + centralSize;
+  if (centralEnd > eocd || centralEnd > bytes.byteLength) {
+    throw new Error('ZIP archive has no usable central directory.');
+  }
+  const records = new Map<string, CentralDirectoryRecord[]>();
+  let offset = centralOffset;
+  for (let i = 0; i < entryCount; i++) {
+    if (offset + 46 > centralEnd || view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error('ZIP archive has a damaged central directory.');
+    }
+    const flags = view.getUint16(offset + 8, true);
+    const crc = view.getUint32(offset + 16, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const nameStart = offset + 46;
+    const nextOffset = nameStart + nameLength + extraLength + commentLength;
+    if (nextOffset > centralEnd) throw new Error('ZIP archive has a damaged central directory.');
+    const name = strFromU8(
+      bytes.subarray(nameStart, nameStart + nameLength),
+      !(flags & 0x800)
+    );
+    const list = records.get(name);
+    const record = { uncompressedSize, crc };
+    if (list) list.push(record);
+    else records.set(name, [record]);
+    offset = nextOffset;
+  }
+  return records;
+}
+
 export function safeUnzipArchive(
   bytes: Uint8Array,
   options: SafeUnzipOptions = {}
@@ -223,6 +275,10 @@ export function safeUnzipArchive(
   }> = [];
 
   try {
+    // Streaming entries written with a data descriptor (flag bit 3) carry zero sizes in their
+    // local headers; the central directory is the authoritative source for each entry's size
+    // and CRC, so every safety check below reads the declared size from there.
+    const centralRecords = readCentralDirectory(bytes);
     const unzip = new Unzip();
     unzip.register(UnzipPassThrough);
     unzip.register(UnzipInflate);
@@ -233,7 +289,9 @@ export function safeUnzipArchive(
           `ZIP archive "${archiveName}" contains more than ${maxEntries.toLocaleString('en-US')} entries and was rejected to prevent resource exhaustion.`
         );
       }
-      const declaredSize = Number(file.originalSize) || 0;
+      const centralRecord = centralRecords.get(file.name)?.shift();
+      if (!centralRecord) throw new Error('ZIP entry missing from central directory.');
+      const declaredSize = centralRecord.uncompressedSize;
       if (declaredSize > maxEntryBytes) {
         throw new ZipRefusalError(
           `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" expands to ${formatReadableByteLimit(declaredSize)}, exceeding the ${formatReadableByteLimit(maxEntryBytes)} per-file limit.`
