@@ -12,6 +12,7 @@
  */
 
 import { Inflate, Unzlib } from 'fflate';
+import { latin1StringToBytes } from '../binaryEncoding';
 import { sanitizePlainText } from './sanitization';
 
 export const MAX_PDF_SCAN_BYTES = 40 * 1024 * 1024;
@@ -56,14 +57,6 @@ function bytesToLatin1(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += CHUNK) {
     const slice = bytes.subarray(i, Math.min(bytes.length, i + CHUNK));
     out += String.fromCharCode(...slice);
-  }
-  return out;
-}
-
-function latin1ToBytes(str: string): Uint8Array {
-  const out = new Uint8Array(str.length);
-  for (let i = 0; i < str.length; i++) {
-    out[i] = str.charCodeAt(i) & 0xff;
   }
   return out;
 }
@@ -434,7 +427,7 @@ function parsePdfObjectsAndMediaBoxes(latin1: string): {
           streams.push({
             objId,
             dictText,
-            rawStreamBytes: latin1ToBytes(body.slice(dataStart, dataEnd)),
+            rawStreamBytes: latin1StringToBytes(body.slice(dataStart, dataEnd)),
           });
         }
       }

@@ -48,7 +48,7 @@ export function createPerfTimingRecorder(
   options: PerfTimingRecorderOptions = {}
 ): PerfTimingRecorder {
   // Dev-only diagnostic: production builds never record, so the restore path pays nothing.
-  // Pattern copied from src/storage/webSqliteAdapter.ts (import.meta.env.DEV guard).
+  // Uses an import.meta.env.DEV guard, like the app's SQLite adapter.
   const enabled = options.enabled ?? import.meta.env.DEV;
   if (!enabled) {
     return {

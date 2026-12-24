@@ -8,18 +8,19 @@
  * Pedigree name in an engine file, an import up into the app, or a React import in plain engine code
  * would be a leak the owner could not see. This test file holds the framework side of those promises.
  * The app side — Pedigree wording, ROADMAP and AGENTS compliance, the boot lock, the iOS storage route
- * — stays in `src/domain/__tests__/modularLayerArchitecture.test.ts`, next to the app code it guards.
+ * — stays in the consuming app's architecture test, next to the app code it guards.
  *
- * PART 2 — FOR AI / DEVELOPERS: Split out of `modularLayerArchitecture.test.ts` in P2 of
+ * PART 2 — FOR AI / DEVELOPERS: Split out of the app's `modularLayerArchitecture.test.ts` in P2 of
  * `handoff-v4-package-shell-and-gate-split`. Nothing is deleted in the split: the contract tests and the
  * two scans moved here word for word, and the Pedigree-only assertions stayed behind — including the
- * cycle check, whose finder is a `scripts/lib` module a copy without `scripts/` cannot import.
+ * cycle check, whose finder was a module under the app's scripts folder that a copy without that
+ * folder cannot import.
  *
- * This file may not read `@domain`, `@app`, `ROADMAP.md`, `AGENTS.md`, `EXTRACTION_INVENTORY.md`, the
- * boot lock or anything under `scripts/`: it must pass in a tree where only `src/engine`, `src/features`
- * and `src/utils` exist, which is the tree the engine repository will have and the tree
- * `verify:extraction` builds. That is why the cycle check stayed in the app-side test: its finder is a
- * `scripts/lib` module, and a copy without `scripts/` cannot import it.
+ * This file may not read `@domain`, `@app`, the app's roadmap, agent notes or extraction inventory, the
+ * boot lock or anything under the app's scripts folder: it must pass in a tree where only `src/engine`,
+ * `src/features` and `src/utils` exist, which is the tree the engine repository will have and the tree
+ * `verify:extraction` builds. That is why the cycle check stayed in the app-side test: its finder was a
+ * module under the app's scripts folder, and a copy without that folder cannot import it.
  */
 
 import fs from 'node:fs';
@@ -27,10 +28,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 const ROOT_DIR = process.cwd();
 
-// The scan lists live in this file rather than in `scripts/lib`, because the isolated-build rehearsal
-// (`verify:extraction`) copies `src/engine`, `src/features` and `src/utils` and nothing else: a
-// framework test that reached into `scripts/` would fail there, which is exactly the tree this file
-// has to pass in. `scripts/lib/architecture-scan.ts` carries the same lists for the app-side test.
+// The scan lists live in this file rather than in the app's scripts folder, because the
+// isolated-build rehearsal (`verify:extraction`) copies `src/engine`, `src/features` and `src/utils`
+// and nothing else: a framework test that reached into `scripts/` would fail there, which is exactly
+// the tree this file has to pass in. The app-side scan module carries the same lists for the app test.
 function walkNonTestTsFiles(relDir: string): string[] {
   const absDir = path.join(ROOT_DIR, relDir);
   if (!fs.existsSync(absDir)) return [];
@@ -300,7 +301,7 @@ describe('Framework purity: no content terms, no upward imports, no DOM, no cycl
       }
     }
 
-    // Extractable UI utilities (`src/utils/*`) must not import from legacy `src/storage/*`, `@app/*`, `@features/*`, components, hooks, or domain `src/domain/*`
+    // Extractable UI utilities (`src/utils/*`) must not import from legacy app storage, `@app/*`, `@features/*`, components, hooks, or domain code
     for (const relPath of PURE_EXTRACTABLE_UI_UTILS) {
       const content = fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
       if (

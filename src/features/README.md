@@ -6,8 +6,7 @@ pedigree domain. They may import `@engine/*` and their own files, and nothing el
 ## Wiring
 
 Nothing in this layer is wired to anything: a feature is handed its vocabulary and capabilities by the
-caller, and the app layer does the assembly (§ 1 and § 8 of
-[`docs/WIRING_GUIDE.md`](../../docs/WIRING_GUIDE.md)). That is what keeps a feature extractable.
+caller, and the app layer does the assembly. That is what keeps a feature extractable.
 
 ## Catalog
 
@@ -16,7 +15,7 @@ caller, and the app layer does the assembly (§ 1 and § 8 of
 | `csv-importer` | `csvImporter.ts`, `csvParser.ts`, `types.ts` | Schema-driven tabular import: header normalization, column mapping, type inference, preview rows, conflict-ready values. |
 | `csv-exporter` | `csvExporter.ts`, `types.ts` | RFC 4180 serialization with formula-injection escaping. |
 | `backup-vault` | `portableVault.ts` | Portable vault archive framing with SHA-256 payload verification. |
-| `document-export` | `htmlPrintPackage.ts`, `printStagePresenters.ts` | Builds a self-contained HTML print package and hands it to a platform print bridge; the presenters hold the print-stage CSS scoping, `@page` detection and the abort check. Export-failure wording lives in `src/components/PrintPreviewModal.tsx` (`formatPrintPreviewFileError`). |
+| `document-export` | `htmlPrintPackage.ts`, `printStagePresenters.ts` | Builds a self-contained HTML print package and hands it to a platform print bridge; the presenters hold the print-stage CSS scoping, `@page` detection and the abort check. Export-failure wording lives in the consuming app. |
 | `viewport` | `zoomFocalPoint.ts` | The zoom-around-a-focal-point arithmetic shared by the pedigree tree and the print preview: project the focal point onto the unscaled content, then place the scaled content under it. |
 | `google-calendar` | `googleCalendarTransport.ts` | Stateless Google Calendar connection transport: the PKCE authorization-code redirect and callback flow, and the Google Calendar v3 REST read/write client. Every dependency (session storage, location, redirect URI, token and online check) is passed in by the caller; the barrel is `@features/google-calendar`. |
 | `ics-calendar` | `icsBuilder.ts`, `icsReader.ts` | RFC 5545 event stream builder, including all-day entries, and the tolerant reader that pulls titles back out of a calendar file for import. The `@features/ics-calendar` barrel exports both the builder and the reader. |
@@ -30,18 +29,18 @@ exports every feature entry, including `reminders` and `viewport`.
 ## Rules
 
 - **No sibling imports.** `@features/csv-importer` must never import `@features/csv-exporter`.
-  Cross-feature work is composed in `@app/*` or mediated through an `@engine/*` contract. The layer
-  audit and `modularLayerArchitecture.test.ts` both enforce this, including relative-path imports.
+  Cross-feature work is composed in `@app/*` or mediated through an `@engine/*` contract.
+  `src/engine/__tests__/frameworkArchitecture.test.ts` enforces this, including relative-path imports.
 - **No domain terms.** A feature takes its vocabulary from the caller: pass in column definitions,
   terminology and schemas rather than importing `@domain/*`.
-- **No React.** These are pure TypeScript engines. UI lives in `src/components/`, wiring in `src/app/`.
+- **No React.** These are pure TypeScript engines. UI and wiring live in the consuming app, not in this package.
 - **One public entry per feature.** `index.ts` is the surface; keep internals unexported so the
-  feature can be extracted later. One production import still reaches past a barrel: `src/components/CalendarImportModal.tsx` imports `parseIcsEntries` from `@features/ics-calendar/icsReader`; the barrel already exports the reader, so the move is one line when the dev preview static-edge ceiling of 673 has room, and it waits because the move adds two static edges to a ceiling with no slack.
+  feature can be extracted later.
 
 ## Verification
 
 `npm run verify:engine` typechecks these modules in isolation, and `npm run verify:extraction`
-compiles them in a temp directory with no `src/domain` or `src/app` present.
+compiles them in a temp directory with no app layers present.
 
 ## Adding a feature
 

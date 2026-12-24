@@ -12,7 +12,7 @@
  * Weight unit constants and conversions for the whole tree, in `src/engine/primitives`.
  *
  * It lives in the engine because the engine's own CSV and archive codecs need it and the engine may
- * not import `src/domain`. `src/domain/models/helpers.ts` re-exports nothing from here: it imports
+ * not import the app's domain layer. The app's weight helper re-exports nothing from here: it imports
  * these symbols, so the app and the engine share one constant instead of two that drift (the engine
  * used to carry `28.3495231` beside the app's `28.349523125`).
  *

@@ -28,8 +28,8 @@ export interface NativeOAuthRedirectResult {
 /**
  * The redirect URI the provider should return to: the wrapper's custom scheme inside the
  * Android app, or the page URL in a browser. The calendar client reaches this through the app
- * wiring; PKCE is unchanged. `src/storage/cloudAppFolderSync.ts` keeps its own copy for cloud
- * sign-in, and `npm run verify:android` checks that all copies agree.
+ * wiring; PKCE is unchanged. The app keeps its own copy for cloud sign-in, and the app's Android
+ * check confirms all copies agree.
  */
 export function resolveOAuthRedirectUri(webRedirectUri: string, isNativeHost: boolean): string {
   return isNativeHost ? NATIVE_OAUTH_REDIRECT_URI : webRedirectUri;

@@ -197,7 +197,7 @@ export function getSnapshotThumbnailBudgetCharsForTier(tier: DeviceCapabilityTie
   return getGenericTierStoragePolicy(tier).snapshotThumbnailBudgetChars;
 }
 
-/** Tier copy shared with `src/domain/deviceCapability.ts` so the dev preview does not ship two copies. */
+/** Tier copy shared with the consuming app so the dev preview does not ship two copies. */
 export const GENERIC_TIER_SHARED_COPY = {
   t1Title: 'Up to about 1,000 records (very small phone)',
   t1Target:
