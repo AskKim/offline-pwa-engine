@@ -18,7 +18,12 @@ import {
   bytesToUtf8String,
   utf8StringToBytes,
 } from '../binaryEncoding';
-import { MAX_JSON_BACKUP_BYTES, hasBinaryMagicHeader, safeUnzipArchive } from './sanitization';
+import {
+  MAX_JSON_BACKUP_BYTES,
+  hasBinaryMagicHeader,
+  safeUnzipArchive,
+  sanitizeSingleLineText,
+} from './sanitization';
 
 export function fnv1a64Hex(bytes: Uint8Array): string {
   let h1 = 0x811c9dc5;
@@ -357,9 +362,24 @@ export function tryExtractGenericEncryptedEnvelopeFromZip(
     expectedFormat?: string;
     payloadEntryName?: string;
     maxPayloadBytes?: number;
+    /** Called with one keeper sentence each time a file cannot be read as a locked envelope. */
+    onReject?: (sentence: string) => void;
   }
 ): GenericEncryptedEnvelope | null {
-  if (!hasBinaryMagicHeader(bytes)) return null;
+  const fileNameLabel =
+    sanitizeSingleLineText(options?.fileName || 'selected file', 180) || 'selected file';
+  const reject = (sentence: string): null => {
+    options?.onReject?.(sentence);
+    return null;
+  };
+  if (!bytes || bytes.byteLength === 0) {
+    return reject(`File "${fileNameLabel}" is empty (0 bytes). Pick another file.`);
+  }
+  if (!hasBinaryMagicHeader(bytes)) {
+    return reject(
+      `File "${fileNameLabel}" is not a locked backup from this app. Pick the locked backup file you saved.`
+    );
+  }
   const payloadEntryName = options?.payloadEntryName || 'ENCRYPTED-PAYLOAD.json';
   const maxPayloadBytes = options?.maxPayloadBytes ?? MAX_JSON_BACKUP_BYTES;
   try {
@@ -369,13 +389,32 @@ export function tryExtractGenericEncryptedEnvelopeFromZip(
       entryFilter: (p) => p.replace(/\\/g, '/').toLowerCase() === payloadEntryName.toLowerCase(),
     });
     const entryBytes = unzipped[payloadEntryName] || Object.values(unzipped)[0];
-    if (!entryBytes || entryBytes.byteLength > maxPayloadBytes) {
-      return null;
+    if (!entryBytes) {
+      return reject(
+        `File "${fileNameLabel}" is locked but holds no backup data. Pick another file.`
+      );
     }
-    return tryParseGenericEncryptedEnvelopeJson(strFromU8(entryBytes), options?.expectedFormat);
-  } catch {
-    // Absence is the answer: undecodable bytes are not an encrypted envelope.
-    return null;
+    if (entryBytes.byteLength > maxPayloadBytes) {
+      return reject(
+        `File "${fileNameLabel}" holds more data than this app can open in one go. Pick another file.`
+      );
+    }
+    const parsed = tryParseGenericEncryptedEnvelopeJson(
+      strFromU8(entryBytes),
+      options?.expectedFormat
+    );
+    if (!parsed) {
+      return reject(
+        `File "${fileNameLabel}" is locked but its backup header could not be read. Pick another file.`
+      );
+    }
+    return parsed;
+  } catch (err) {
+    // The detailed ZIP message is the useful one, so pass it on before returning null.
+    const detail = err instanceof Error ? sanitizeSingleLineText(err.message, 300) : '';
+    return reject(
+      detail || `File "${fileNameLabel}" could not be opened. Pick another file.`
+    );
   }
 }
 
