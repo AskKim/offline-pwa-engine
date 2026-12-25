@@ -10,7 +10,7 @@
  * and supports raw `.sqlite` binary export and validated restore.
  */
 
-import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
+import type { Database, SqlJsStatic } from 'sql.js';
 import { bytesToUtf8String, utf8StringToBytes } from '../binaryEncoding';
 import { createStagedStorageTransaction, hasStorageOperation } from './storageAdapter.interface';
 import {
@@ -31,6 +31,41 @@ import { MemoryStorageAdapter } from './browserStorageAdapters';
 const SQLITE_HEADER_MAGIC = 'SQLite format 3\0';
 const DEFAULT_BLOB_KEY = 'core_store.sqlite';
 
+type InitSqlJs = typeof import('sql.js').default;
+
+const SQLITE_DRIVER_MISSING_TEXT =
+  'The SQLite database driver is not installed on this device.';
+
+// `sql.js` is loaded with a dynamic import only when an adapter actually starts, so importing the
+// storage barrel never pulls it. The resolved loader is memoized; a failed load is forgotten so a
+// later attempt can succeed.
+let sqlJsInitPromise: Promise<InitSqlJs> | null = null;
+
+function loadSqlJsInit(): Promise<InitSqlJs> {
+  if (!sqlJsInitPromise) {
+    const created = import('sql.js').then(
+      (mod) => {
+        const init: unknown = mod.default;
+        if (typeof init !== 'function') {
+          throw new Error(SQLITE_DRIVER_MISSING_TEXT);
+        }
+        return init as InitSqlJs;
+      },
+      () => {
+        throw new Error(SQLITE_DRIVER_MISSING_TEXT);
+      }
+    );
+    sqlJsInitPromise = created;
+    created.catch(() => {
+      if (sqlJsInitPromise === created) {
+        sqlJsInitPromise = null;
+      }
+    });
+  }
+  const pending = sqlJsInitPromise;
+  return pending;
+}
+
 // Default `initSqlJs()` (no custom loader, no WASM URL) is memoized per worker: the ~670 KB WASM
 // binary compiles once and every adapter instance shares that `SqlJsStatic`, while `new
 // sqlStatic.Database(...)` stays per instance. Cleared on failure so a transient error is retryable.
@@ -38,7 +73,7 @@ let defaultSqlJsStaticPromise: Promise<SqlJsStatic> | null = null;
 
 function loadDefaultSqlJsStatic(): Promise<SqlJsStatic> {
   if (!defaultSqlJsStaticPromise) {
-    const created = initSqlJs();
+    const created = loadSqlJsInit().then((initSqlJs) => initSqlJs());
     defaultSqlJsStaticPromise = created;
     created.catch(() => {
       if (defaultSqlJsStaticPromise === created) {
@@ -125,7 +160,9 @@ export class SqliteWasmStorageAdapter implements IStorageAdapter {
     this.sqlStatic = this.loadSqlJs
       ? await this.loadSqlJs()
       : wasmUrl
-        ? await initSqlJs({ locateFile: () => wasmUrl, useOldExtensionFunctions: false })
+        ? await (
+            await loadSqlJsInit()
+          )({ locateFile: () => wasmUrl, useOldExtensionFunctions: false })
         : await loadDefaultSqlJsStatic();
 
     const persisted = await this.backingAdapter.getItem(this.backingKey);
