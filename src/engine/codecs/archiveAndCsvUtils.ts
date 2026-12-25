@@ -26,7 +26,7 @@ import {
   sanitizeSingleLineText,
   validateUploadFileSize,
 } from '@engine/primitives/sanitization';
-import { bytesToUtf8String } from '../binaryEncoding';
+import { bytesToUtf8String, utf8StringToBytes } from '../binaryEncoding';
 import { gramsFromKilograms, gramsFromOunces, gramsFromPounds, gramsFromPoundsOunces } from '../primitives/weightUnits';
 import type { RawArchiveInput, VirtualArchiveEntry } from '@engine/primitives/genericRegistries';
 
@@ -443,7 +443,16 @@ export function extractVirtualEntries(
     // A caller that already unpacked this input hands its entries back here, so one `.ZIP` is
     // inflated once per import instead of once per reader.
     if (input.entries) {
+      // Pre-unpacked entries count against the same caps: handing entries back
+      // must not be a way around the entry-count or total-bytes ceilings.
       for (const entry of input.entries) {
+        cumulativeEntries++;
+        cumulativeBytes += entry.sizeBytes || entry.imageBytes?.byteLength || 0;
+        if (cumulativeEntries > MAX_ZIP_ENTRY_COUNT || cumulativeBytes > MAX_ZIP_UNCOMPRESSED_TOTAL_BYTES) {
+          throw new Error(
+            `Import archives contain more than ${MAX_ZIP_ENTRY_COUNT.toLocaleString('en-US')} files or exceed the total size limit and were rejected to protect memory.`
+          );
+        }
         entries.push({ ...entry, archiveName: input.fileName });
       }
       continue;
@@ -674,13 +683,15 @@ export function parseDelimitedTable(
   } else {
     rawText = rawInput;
   }
-  if (typeof rawInput === 'string' && textLimitCheck === 'raw' && rawText.length > maxBytes) {
+  const utf8ByteLength = (value: string): number =>
+    value.length * 3 <= maxBytes ? value.length : utf8StringToBytes(value).byteLength;
+  if (typeof rawInput === 'string' && textLimitCheck === 'raw' && utf8ByteLength(rawText) > maxBytes) {
     throw new Error(textByteLimitMessage(maxBytes));
   }
   let text = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
   if (
     (textLimitCheck === 'normalized' || rawInput instanceof Uint8Array) &&
-    text.length > maxBytes
+    utf8ByteLength(text) > maxBytes
   ) {
     throw new Error(textByteLimitMessage(maxBytes));
   }
@@ -764,7 +775,7 @@ export function parseDelimitedTable(
   if (!text) return buildResult([]);
 
   let forcedDelimiter: string | null = null;
-  if (/^sep=.\n/i.test(text)) {
+  if (/^sep=[,;\t|]\n/i.test(text)) {
     forcedDelimiter = text[4];
     text = text.slice(6);
   }
@@ -898,6 +909,8 @@ export function parseDelimitedTable(
   let currentRow: string[] = [];
   let currentCell = '';
   let inQuotes = false;
+  let justClosedQuote = false;
+  let warnedTrailingQuoteText = false;
   let quoteOpenedAtRow = 0;
   let newlinesSeen = 0;
   // The line a row starts on, so a refusal can name it the way the keeper sees it in the file. An
@@ -913,6 +926,7 @@ export function parseDelimitedTable(
           i++;
         } else {
           inQuotes = false;
+          justClosedQuote = true;
         }
       } else {
         if (ch === '\n') newlinesSeen++;
@@ -930,14 +944,22 @@ export function parseDelimitedTable(
       } else if (ch === delimiter) {
         currentRow.push(currentCell.trim());
         currentCell = '';
+        justClosedQuote = false;
       } else if (ch === '\n') {
         currentRow.push(currentCell.trim());
         currentCell = '';
+        justClosedQuote = false;
         commitParsedRow(currentRow, currentRowStartLine);
         currentRow = [];
         newlinesSeen++;
         currentRowStartLine = newlinesSeen + 1;
       } else {
+        if (justClosedQuote && ch !== ' ' && ch !== '\t' && !warnedTrailingQuoteText) {
+          warnedTrailingQuoteText = true;
+          warnings.push(
+            'some cells have text after the closing quote; that text was kept with the cell — check the quoted values in the file'
+          );
+        }
         currentCell += ch;
       }
     }
@@ -1049,7 +1071,16 @@ export function normalizeFlexibleDateIso(raw: string | undefined): string {
     }
   }
 
-  // Named month dates like "14 Nov 2025" or "Nov 14, 2025"
+  // A named month and year with no day is half a date too: Date.parse would
+  // fill in the 1st, a day the keeper never wrote.
+  if (/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}$/i.test(s) ||
+      /^\d{4}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?$/i.test(s)) {
+    return '';
+  }
+  // Named month dates like "14 Nov 2025" or "Nov 14, 2025". Date.parse invents
+  // a year for "1/2" or "Nov 14" (Helium 5.6), so the fallback only runs when
+  // the cell itself states a four-digit year.
+  if (!/(?:^|\D)(?:18[5-9]\d|19\d\d|20\d\d|21\d\d)(?:\D|$)/.test(s)) return '';
   const parsedMs = Date.parse(s);
   if (!Number.isNaN(parsedMs)) {
     const d = new Date(parsedMs);
@@ -1099,6 +1130,14 @@ export function parseFlexibleWeightToGrams(
 ): number {
   const s = (rawWeight || '').trim().toLowerCase();
   if (!s) return 0;
+  // A weight cell is short. The unanchored lb/oz pattern rescans every start
+  // position, so a 20,000-digit cell took over a second; anything this long
+  // is not a weight a keeper typed.
+  if (s.length > 128) return 0;
+  const capped = (grams: number) => (grams > 5_000_000 ? 0 : grams);
+  // A negative weight is not a weight; the unanchored lb/oz pattern below
+  // would otherwise read "-8 lb 4 oz" as positive.
+  if (/^-/.test(s)) return 0;
 
   // Check compound "8 lb 4 oz", "8 lbs. 4 oz.", or shorthand "7#6" / "10#15"
   const lbOz = s.match(
@@ -1108,7 +1147,7 @@ export function parseFlexibleWeightToGrams(
     const lbs = Number(lbOz[1]);
     const oz = Number(lbOz[2] ?? lbOz[3]);
     if (Number.isFinite(lbs) && Number.isFinite(oz) && lbs >= 0 && oz >= 0) {
-      return gramsFromPoundsOunces(lbs, oz);
+      return capped(gramsFromPoundsOunces(lbs, oz));
     }
   }
 
@@ -1128,16 +1167,16 @@ export function parseFlexibleWeightToGrams(
 
   const unitHint = `${s} ${(rawUnit || '').toLowerCase()}`;
   if (/\bkg\b|kilogram/.test(unitHint)) {
-    return gramsFromKilograms(val);
+    return capped(gramsFromKilograms(val));
   }
   if (/\b(?:g|gm|gram|grams|gramme|grammes)\b/.test(unitHint) && !/\bkg/.test(unitHint)) {
-    return Math.round(val);
+    return capped(Math.round(val));
   }
   if (/\b(?:oz|ounce|ounces)\b/.test(unitHint) && !/\b(?:lb|lbs)\b/.test(unitHint)) {
-    return gramsFromOunces(val);
+    return capped(gramsFromOunces(val));
   }
   // Default US imperial convention is pounds (`lbs` / `#`) unless explicitly metric
-  return gramsFromPounds(val);
+  return capped(gramsFromPounds(val));
 }
 
 /**
@@ -1155,7 +1194,12 @@ export function parseCurrencyToCents(raw: string | undefined): number {
   if (!clean) return 0;
   // An exponent is not money, and stripping the `e` would turn `1e400` into a plausible `1400`.
   if (/\d\s*[eE]\s*[+-]?\d/.test(clean)) return 0;
-  const tokenMatch = clean.replace(/[^\d.,-]/g, '').match(/-?\d[\d.,]*/);
+  // Accounting parentheses are a credit/negative: stripping them would turn
+  // money owed into money held, so the cell reads as no amount instead.
+  if (/^\(.*\)$/.test(clean)) return 0;
+  // "$.50" is fifty cents: keep a leading decimal mark instead of dropping
+  // it and reading the 50 as dollars.
+  const tokenMatch = clean.replace(/[^\d.,-]/g, '').match(/-?(?:\d[\d.,]*|[.,]\d+)/);
   if (!tokenMatch) return 0;
   const token = tokenMatch[0].replace(/[.,]+$/, '');
   if (!/\d/.test(token)) return 0;
@@ -1178,7 +1222,8 @@ export function parseCurrencyToCents(raw: string | undefined): number {
 
   const value = Number(normalized);
   if (!Number.isFinite(value) || value <= 0) return 0;
-  return Math.round(value * 100);
+  const cents = Math.round(value * 100);
+  return cents > Number.MAX_SAFE_INTEGER ? 0 : cents;
 }
 
 /**

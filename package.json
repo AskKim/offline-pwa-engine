@@ -1,6 +1,6 @@
 {
   "name": "@askkim/offline-pwa-engine",
-  "version": "0.1.0-alpha.5",
+  "version": "0.1.0-alpha.6",
   "private": false,
   "description": "Offline-first web app engine with local SQLite, ES2018 support, zero CDN dependencies, and a matching Android wrapper contract.",
   "license": "AGPL-3.0-or-later",
@@ -47,8 +47,8 @@
       "import": "./src/features/index.ts"
     },
     "./features/*": {
-      "types": "./src/features/*",
-      "import": "./src/features/*"
+      "types": "./src/features/*.ts",
+      "import": "./src/features/*.ts"
     },
     "./engine/primitives/qrCodec": {
       "types": "./src/engine/primitives/qrCodec.ts",
@@ -105,6 +105,58 @@
     "./react/useActionNotice": {
       "types": "./src/utils/useActionNotice.ts",
       "import": "./src/utils/useActionNotice.ts"
+    },
+    "./features/backup-vault": {
+      "types": "./src/features/backup-vault/index.ts",
+      "import": "./src/features/backup-vault/index.ts"
+    },
+    "./features/csv-exporter": {
+      "types": "./src/features/csv-exporter/index.ts",
+      "import": "./src/features/csv-exporter/index.ts"
+    },
+    "./features/csv-importer": {
+      "types": "./src/features/csv-importer/index.ts",
+      "import": "./src/features/csv-importer/index.ts"
+    },
+    "./features/document-export": {
+      "types": "./src/features/document-export/index.ts",
+      "import": "./src/features/document-export/index.ts"
+    },
+    "./features/ics-calendar": {
+      "types": "./src/features/ics-calendar/index.ts",
+      "import": "./src/features/ics-calendar/index.ts"
+    },
+    "./features/reminders": {
+      "types": "./src/features/reminders/index.ts",
+      "import": "./src/features/reminders/index.ts"
+    },
+    "./features/viewport": {
+      "types": "./src/features/viewport/index.ts",
+      "import": "./src/features/viewport/index.ts"
+    },
+    "./engine/bridge": {
+      "types": "./src/engine/bridge/index.ts",
+      "import": "./src/engine/bridge/index.ts"
+    },
+    "./engine/codecs": {
+      "types": "./src/engine/codecs/index.ts",
+      "import": "./src/engine/codecs/index.ts"
+    },
+    "./engine/primitives": {
+      "types": "./src/engine/primitives/index.ts",
+      "import": "./src/engine/primitives/index.ts"
+    },
+    "./engine/render": {
+      "types": "./src/engine/render/index.ts",
+      "import": "./src/engine/render/index.ts"
+    },
+    "./engine/storage": {
+      "types": "./src/engine/storage/index.ts",
+      "import": "./src/engine/storage/index.ts"
+    },
+    "./engine/sync": {
+      "types": "./src/engine/sync/index.ts",
+      "import": "./src/engine/sync/index.ts"
     }
   },
   "dependencies": {

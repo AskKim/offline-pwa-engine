@@ -25,6 +25,11 @@ import {
   sanitizeSingleLineText,
 } from './sanitization';
 
+/**
+ * 64-bit-wide dual-32-bit checksum hex. Despite the historical name this is
+ * NOT FNV-1a-64; stored checksums depend on this exact output, so renaming
+ * or changing the algorithm is a versioned migration, not a silent fix.
+ */
 export function fnv1a64Hex(bytes: Uint8Array): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
@@ -453,6 +458,13 @@ async function deriveAesGcmKeyGeneric(
   if (!passphrase || passphrase.length < minPassphraseLength) {
     throw new Error(`Enter a passphrase of at least ${minPassphraseLength} characters.`);
   }
+  // Encrypt-only: a whitespace-only passphrase is no passphrase. Decrypt stays
+  // permissive so a backup written before this guard still opens (Helium 2.4).
+  if (usage === 'encrypt' && passphrase.trim().length < minPassphraseLength) {
+    throw new Error(
+      `Enter a passphrase of at least ${minPassphraseLength} characters that are not just spaces.`
+    );
+  }
   const subtle = getSubtleCryptoGeneric();
   const baseKey = await subtle.importKey(
     'raw',
@@ -610,14 +622,31 @@ export async function decryptBytesWithPassphraseGeneric(
         'open it without explicit confirmation.'
     );
   }
-  const salt = base64ToBytesPure(envelope.saltBase64);
-  const iv = base64ToBytesPure(envelope.ivBase64);
-  const ciphertext = base64ToBytesPure(envelope.ciphertextBase64);
-
-  if (salt.byteLength < 8 || iv.byteLength !== 12 || ciphertext.byteLength === 0) {
-    throw new Error(
+  // Header limits are checked on the encoded text before the (potentially
+  // huge) ciphertext is decoded into memory (Helium 2.2): salt 8..64 bytes,
+  // IV exactly 12 bytes, both strict base64.
+  const damaged = () =>
+    new Error(
       options?.corruptedHeaderMessage || 'Encrypted payload header is damaged or incomplete.'
     );
+  const strictB64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  if (
+    envelope.saltBase64.length < 12 ||
+    envelope.saltBase64.length > 88 ||
+    envelope.ivBase64.length !== 16 ||
+    !strictB64.test(envelope.saltBase64) ||
+    !strictB64.test(envelope.ivBase64)
+  ) {
+    throw damaged();
+  }
+  const salt = base64ToBytesPure(envelope.saltBase64);
+  const iv = base64ToBytesPure(envelope.ivBase64);
+  if (salt.byteLength < 8 || salt.byteLength > 64 || iv.byteLength !== 12) {
+    throw damaged();
+  }
+  const ciphertext = base64ToBytesPure(envelope.ciphertextBase64);
+  if (ciphertext.byteLength === 0) {
+    throw damaged();
   }
 
   const key = await deriveAesGcmKeyGeneric(

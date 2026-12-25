@@ -161,8 +161,16 @@ export function latin1StringToBytes(str: string): Uint8Array {
  * Pure TypeScript base64 string -> `Uint8Array` decoder.
  */
 export function base64ToBytesPure(base64: string): Uint8Array {
-  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, '');
-  if (!clean) return new Uint8Array(0);
+  // Accept the URL-safe alphabet too: stripping '-'/'_' silently corrupted
+  // base64url payloads instead of decoding them. Anything else malformed
+  // (bad padding placement, length % 4 === 1) is refused as empty rather
+  // than decoded into plausible wrong bytes.
+  const stripped = base64.replace(/[\s]/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  if (!stripped) return new Uint8Array(0);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) return new Uint8Array(0);
+  const unpadded = stripped.replace(/=+$/, '');
+  if (unpadded.length % 4 === 1) return new Uint8Array(0);
+  const clean = unpadded + '='.repeat((4 - (unpadded.length % 4)) % 4);
   const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
   const outLen = Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
   const out = new Uint8Array(outLen);

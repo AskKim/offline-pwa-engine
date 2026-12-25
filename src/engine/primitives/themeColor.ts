@@ -199,7 +199,17 @@ export function pickReadableContrastInk(
   darkInk = '#0D2616',
   lightInk = '#FFF8F0'
 ): string {
-  return computeRelativeLuminance(bgHex) > 0.34 ? darkInk : lightInk;
+  // Pick by measured contrast, not a luminance threshold: the old 0.34 cut
+  // chose ~2.6:1 ink on mid-tone backgrounds. If neither offered ink reaches
+  // 4.5:1, pure black/white always does (one of them is >= ~4.58:1 on any
+  // background), so readable beats on-brand.
+  const darkRatio = contrastRatioBetween(darkInk, bgHex);
+  const lightRatio = contrastRatioBetween(lightInk, bgHex);
+  const best = darkRatio >= lightRatio ? darkInk : lightInk;
+  if (Math.max(darkRatio, lightRatio) >= READABLE_TEXT_MIN) return best;
+  return contrastRatioBetween('#000000', bgHex) >= contrastRatioBetween('#FFFFFF', bgHex)
+    ? '#000000'
+    : '#FFFFFF';
 }
 
 /**

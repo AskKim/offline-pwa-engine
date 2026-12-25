@@ -19,6 +19,9 @@ import { RefObject, useEffect, useRef } from 'react';
 
 type OpenDialogListener = (openCount: number) => void;
 let openDialogCount = 0;
+/** Refcount of dialogs holding each background element inert, so nested
+ * dialogs keep the background inert until the last one closes. */
+const inertRefCounts = new Map<HTMLElement, number>();
 const openDialogListeners = new Set<OpenDialogListener>();
 
 function notifyOpenDialogListeners(): void {
@@ -108,14 +111,23 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>({
     const inertBackground = () => {
       const dialog = dialogRef.current;
       if (!dialog) return;
+      // Walk every ancestor up to and including <body>: in the standard
+      // portal layout the dialog is a direct child of body and the app root
+      // is its sibling, which the old loop (stopping before body) never
+      // inerted.
       let node: HTMLElement = dialog;
-      while (node.parentElement && node.parentElement !== bodyEl) {
+      while (node.parentElement) {
         for (const sibling of Array.from(node.parentElement.children)) {
           if (sibling === node || !(sibling instanceof HTMLElement)) continue;
-          if (sibling.contains(dialog) || sibling.hasAttribute('inert')) continue;
+          if (sibling.contains(dialog)) continue;
+          // An element the app itself made inert (not via this hook) is
+          // left alone and never un-inerted by us.
+          if (sibling.hasAttribute('inert') && !inertRefCounts.has(sibling)) continue;
+          inertRefCounts.set(sibling, (inertRefCounts.get(sibling) ?? 0) + 1);
           sibling.setAttribute('inert', '');
           inertElements.push(sibling);
         }
+        if (node.parentElement === bodyEl) break;
         node = node.parentElement;
       }
     };
@@ -188,7 +200,15 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>({
     return () => {
       openDialogCount = Math.max(0, openDialogCount - 1);
       notifyOpenDialogListeners();
-      for (const el of inertElements) el.removeAttribute('inert');
+      for (const el of inertElements) {
+        const remaining = (inertRefCounts.get(el) ?? 1) - 1;
+        if (remaining <= 0) {
+          inertRefCounts.delete(el);
+          el.removeAttribute('inert');
+        } else {
+          inertRefCounts.set(el, remaining);
+        }
+      }
       if (openDialogCount === 0) bodyEl.style.overflow = previousBodyOverflow;
       window.cancelAnimationFrame(rafId);
       document.removeEventListener('keydown', handleKeyDown);

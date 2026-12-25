@@ -185,6 +185,7 @@ export interface SafeUnzipOptions {
 
 interface CentralDirectoryRecord {
   uncompressedSize: number;
+  compressedSize: number;
   crc: number;
 }
 
@@ -215,6 +216,7 @@ function readCentralDirectory(bytes: Uint8Array): Map<string, CentralDirectoryRe
     }
     const flags = view.getUint16(offset + 8, true);
     const crc = view.getUint32(offset + 16, true);
+    const compressedSize = view.getUint32(offset + 20, true);
     const uncompressedSize = view.getUint32(offset + 24, true);
     const nameLength = view.getUint16(offset + 28, true);
     const extraLength = view.getUint16(offset + 30, true);
@@ -227,7 +229,7 @@ function readCentralDirectory(bytes: Uint8Array): Map<string, CentralDirectoryRe
       !(flags & 0x800)
     );
     const list = records.get(name);
-    const record = { uncompressedSize, crc };
+    const record = { uncompressedSize, compressedSize, crc };
     if (list) list.push(record);
     else records.set(name, [record]);
     offset = nextOffset;
@@ -262,6 +264,7 @@ export function safeUnzipArchive(
   let declaredTotalBytes = 0;
   let actualTotalBytes = 0;
   const sanitizedMap: Record<string, Uint8Array> = Object.create(null);
+  const seenEntryNames = new Set<string>();
 
   class ZipRefusalError extends Error {}
   const entryDamagedMessage = (entryName: string): string =>
@@ -292,9 +295,24 @@ export function safeUnzipArchive(
       const centralRecord = centralRecords.get(file.name)?.shift();
       if (!centralRecord) throw new Error('ZIP entry missing from central directory.');
       const declaredSize = centralRecord.uncompressedSize;
+      // A duplicate entry name would silently replace the first copy in the
+      // result map; which copy the keeper meant cannot be known, so refuse.
+      if (seenEntryNames.has(file.name)) {
+        throw new ZipRefusalError(
+          `ZIP archive "${archiveName}" contains two entries named "${sanitizeSingleLineText(file.name, 120)}" and was rejected so neither copy is silently dropped.`
+        );
+      }
+      seenEntryNames.add(file.name);
       if (declaredSize > maxEntryBytes) {
         throw new ZipRefusalError(
           `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" expands to ${formatReadableByteLimit(declaredSize)}, exceeding the ${formatReadableByteLimit(maxEntryBytes)} per-file limit.`
+        );
+      }
+      // Compression-ratio brake: a large entry that expands more than 100x
+      // its stored size is a bomb shape, not a normal export.
+      if (declaredSize > 10 * 1024 * 1024 && declaredSize > Math.max(1, centralRecord.compressedSize) * 100) {
+        throw new ZipRefusalError(
+          `Entry "${sanitizeSingleLineText(file.name, 120)}" inside "${archiveName}" expands at an extreme compression ratio and was rejected to protect memory.`
         );
       }
       declaredTotalBytes += declaredSize;
@@ -446,8 +464,18 @@ export function sanitizeSafeExternalHttpUrl(raw: unknown, maxLen = 400): string 
     ? `https://${clean}`
     : '';
   if (!withScheme) return '';
-  if (!/^https?:\/\/[^\s"'<>]+$/i.test(withScheme)) return '';
-  return withScheme;
+  if (!/^https?:\/\/[^\s"'<>\\]+$/i.test(withScheme)) return '';
+  try {
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname) return '';
+    // Embedded credentials turn a familiar-looking link into a different
+    // destination than the keeper read; refuse rather than strip.
+    if (parsed.username || parsed.password) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
 }
 
 export function sanitizePlainDictionary<T>(

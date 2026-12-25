@@ -385,18 +385,18 @@ describe('createGenericLanWebRtcSession — messaging', () => {
     expect(session.received).toEqual(['hello peer', 'hello world']);
   });
 
-  it('falls back to plain text for malformed or oversized chunk frames', async () => {
+  it('drops malformed or oversized chunk frames instead of passing them through', async () => {
     const session = await connectedSession('ignored');
     const invalid = JSON.stringify({ kind: 'engine-lan-chunk-v1', transferId: 't2', index: 0, total: 0, data: 'x' });
     session.channel?.emitMessage(invalid);
-    expect(session.received).toEqual([invalid]);
+    expect(session.received).toEqual([]);
 
     const oversized = JSON.stringify({ kind: 'engine-lan-chunk-v1', transferId: 't3', index: 0, total: 5000, data: 'x' });
     session.channel?.emitMessage(oversized);
-    expect(session.received.at(-1)).toBe(oversized);
+    expect(session.received).toEqual([]);
 
     session.channel?.emitMessage(new Uint8Array([1, 2, 3]));
-    expect(session.received).toHaveLength(2);
+    expect(session.received).toHaveLength(0);
   });
 
   it('rejects fractional, negative and huge chunk indexes and totals', async () => {
@@ -418,7 +418,7 @@ describe('createGenericLanWebRtcSession — messaging', () => {
         data: 'x',
       });
       session.channel?.emitMessage(raw);
-      expect(session.received.at(-1)).toBe(raw);
+      expect(session.received).toEqual([]);
     }
   });
 

@@ -372,3 +372,33 @@ describe('Engine pdfDocumentExtractor embedded page scans', () => {
     expect(textOf(result)).toBe('Text layer wins over the background scan');
   });
 });
+
+describe('batch 3 security bounds (Helium 5.1)', () => {
+  it('detects /Encrypt in the trailer past 200 KB', () => {
+    const filler = 'x'.repeat(210_000);
+    const pdf = latin1Bytes(`%PDF-1.4\n%${filler}\ntrailer\n<< /Root 1 0 R /Encrypt 9 0 R >>\n%%EOF`);
+    const result = extractPdfDocumentPages(pdf);
+    expect(result.isEncrypted).toBe(true);
+    expect(result.ok).toBe(false);
+  });
+
+  it('a huge placement count does not overflow the call stack', () => {
+    const line = 'BT /F1 12 Tf 72 720 Td (Some readable pedigree text here) Tj ET\n';
+    const objects = textPageObjects(line.repeat(250_000));
+    const result = extractPdfDocumentPages(buildPdf(objects));
+    expect(result.ok).toBe(true);
+  });
+
+  it('duplicate content refs are inflated once, not per reference', () => {
+    const content = 'BT /F1 12 Tf 72 720 Td (Duplicated content stream text) Tj ET';
+    const objects = [
+      '/Type /Catalog /Pages 2 0 R',
+      '/Type /Pages /Kids [3 0 R] /Count 1',
+      `/Type /Page /MediaBox [0 0 612 792] /Contents [${'4 0 R '.repeat(50)}]`,
+      contentObject(content),
+    ];
+    const result = extractPdfDocumentPages(buildPdf(objects));
+    expect(result.ok).toBe(true);
+    expect(textOf(result).match(/Duplicated/g)).toHaveLength(1);
+  });
+});

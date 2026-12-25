@@ -580,9 +580,13 @@ export function renderQrSvg(text: string, options?: QrSvgOptions): string {
   if (!cleanText) return '';
 
   const matrix = encodeQrMatrix(cleanText, options?.ecLevel ?? 'M');
-  const quietZone = Math.max(2, Math.round(options?.quietZone ?? 4));
+  const quietZone = Number.isFinite(options?.quietZone)
+    ? Math.min(16, Math.max(2, Math.round(options?.quietZone as number)))
+    : 4;
   const totalUnits = matrix.size + quietZone * 2;
-  const sizePx = Math.max(32, Math.round(options?.sizePx ?? 96));
+  const sizePx = Number.isFinite(options?.sizePx)
+    ? Math.min(4096, Math.max(32, Math.round(options?.sizePx as number)))
+    : 96;
   const fg = options?.foreground ?? '#000000';
   const bg = options?.background ?? '#ffffff';
   const ariaLabel = escapeSafeHtml(options?.ariaLabel || 'Scannable QR code');
@@ -613,7 +617,13 @@ export function renderQrSvg(text: string, options?: QrSvgOptions): string {
  * Normalizes a base URL (`https://host/path`) by stripping query/hash fragments.
  */
 export function normalizeAppBaseUrl(appBaseUrl: string | undefined): string {
-  return (appBaseUrl || '').trim().split(/[?#]/)[0];
+  const base = (appBaseUrl || '').trim().split(/[?#]/)[0];
+  if (!base) return '';
+  // A deep-link base is navigated to: only http(s) or a same-app relative
+  // path may pass, never javascript:/data:/file: schemes.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(base) && !/^https?:\/\//i.test(base)) return '';
+  if (/[\s\u0000-\u001f\u007f]/.test(base)) return '';
+  return base;
 }
 
 /**
@@ -643,7 +653,10 @@ export function parseQueryDeepLinkParams(search: string | undefined | null): Map
   const map = new Map<string, string>();
   if (!raw) return map;
 
-  for (const pair of raw.split('&')) {
+  // Bounded: a crafted deep link cannot make the parser walk or store an
+  // unbounded parameter list.
+  for (const pair of raw.split('&', 65)) {
+    if (map.size >= 64) break;
     if (!pair) continue;
     const eqIdx = pair.indexOf('=');
     const rawKey = eqIdx >= 0 ? pair.slice(0, eqIdx) : pair;
@@ -651,6 +664,7 @@ export function parseQueryDeepLinkParams(search: string | undefined | null): Map
     try {
       const key = decodeURIComponent(rawKey.replace(/\+/g, ' ')).trim();
       const val = decodeURIComponent(rawVal.replace(/\+/g, ' ')).trim();
+      if (key.length > 128 || val.length > 2048) continue;
       if (key && !map.has(key)) {
         map.set(key, val);
       }

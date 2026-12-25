@@ -5,6 +5,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.0-alpha.6] - 2026-12-25
+
+- Import guards: ZIP compression-ratio/duplicate-entry refusal, weight-regex
+  input cap, `sep=` delimiter allowlist, accounting-negative currency and
+  partial dates refused instead of guessed. PDF extraction bounds trailer
+  Encrypt scan, total inflation and placement, and dedupes without spread.
+- Security: CSV formula guard sees zero-width/BOM prefixes and `|`; external
+  URL sanitiser parses with `new URL()` and refuses embedded credentials and
+  backslash confusion; passphrase decrypt validates salt/IV header limits
+  before decoding ciphertext, and whitespace-only passphrases cannot encrypt
+  (older backups still decrypt). QR deep-link bases must be http(s)/relative,
+  QR geometry is finite and clamped, query parameters are capped.
+- Honesty refusals: date parsing never invents a year, `$.50` is fifty cents,
+  negative weights are not positive, CSV `maxBytes` counts UTF-8 bytes and
+  text after a closing quote warns, ICS refuses impossible dates/times and
+  UID/PRODID line injection, base64url decodes correctly and malformed
+  base64 is refused instead of decoded into wrong bytes.
+- Accessibility: readable-ink picker chooses by measured contrast and always
+  reaches 4.5:1; dialog background `inert` now covers the portal layout and
+  nested dialogs keep the background inert until the last one closes.
+- LAN WebRTC: transfer ids cannot collide within a millisecond, chunk
+  total/size bounds are enforced, and a spliced or oversized transfer is
+  dropped whole. Packaging: README install/quickstart documents the alias
+  contract; `exports` gains explicit feature/engine index subpaths and a
+  resolvable `features/*` pattern.
 - Storage fallback: when every persistent adapter fails and the app opens on the memory store, the keeper is now warned instead of getting a store that looks normal and loses everything on page close. A new `memory-only` warning says `This device could not save to its own storage. Anything you add now will be gone when you close this page.`, and the diagnostic log records `STORAGE_MEMORY_ONLY_FALLBACK`. With `allowMemoryFallback: false` the adapter still throws the same sentence and reports no warning.
 
 - Storage barrel: `sql.js` now loads with a dynamic import only when `SqliteWasmStorageAdapter` starts, so importing the storage barrel or the engine root no longer needs `sql.js` installed. The adapter stays exported from the barrel, its public API and options are unchanged, and starting the SQLite path without `sql.js` rejects with one plain sentence, `The SQLite database driver is not installed on this device.`

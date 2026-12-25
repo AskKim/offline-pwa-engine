@@ -74,18 +74,23 @@ export function sanitizeCsvFormulaCell(rawText: string): string {
     return value;
   }
   const firstChar = value[0];
-  const trimmedFirst = value.replace(/^\s+/, '')[0];
+  // Zero-width/BOM prefixes are invisible in a spreadsheet but some parsers
+  // skip them before deciding a cell is a formula (Helium 1.4); '|' starts a
+  // formula in older Lotus/Excel dialects.
+  const trimmedFirst = value.replace(/^[\s\uFEFF\u200B\u200C\u200D\u2060]+/, '')[0];
   if (
     firstChar === '=' ||
     firstChar === '+' ||
     firstChar === '-' ||
     firstChar === '@' ||
+    firstChar === '|' ||
     firstChar === '\t' ||
     firstChar === '\r' ||
     trimmedFirst === '=' ||
     trimmedFirst === '+' ||
     trimmedFirst === '-' ||
-    trimmedFirst === '@'
+    trimmedFirst === '@' ||
+    trimmedFirst === '|'
   ) {
     return `'${value}`;
   }

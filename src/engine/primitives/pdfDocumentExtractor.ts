@@ -18,6 +18,9 @@ import { sanitizePlainText } from './sanitization';
 export const MAX_PDF_SCAN_BYTES = 40 * 1024 * 1024;
 export const MAX_PDF_SCAN_PAGES = 6;
 const MAX_PDF_STREAM_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
+/** Total decoded content-stream bytes / placements across all pages: one hostile file cannot inflate unboundedly. */
+const MAX_PDF_TOTAL_DECODED_BYTES = 32 * 1024 * 1024;
+const MAX_PDF_PLACEMENTS = 100_000;
 
 export interface PdfExtractedTextWord {
   text: string;
@@ -396,7 +399,8 @@ function parsePdfObjectsAndMediaBoxes(latin1: string): {
   pageBounds: Array<{ width: number; height: number; contentObjIds: number[] }>;
   isEncrypted: boolean;
 } {
-  const isEncrypted = /\/Encrypt\b/.test(latin1.slice(0, Math.min(latin1.length, 200_000)));
+  // Trailer (with /Encrypt) sits at the end; scan head and tail, not just the first 200 KB.
+  const isEncrypted = /\/Encrypt\b/.test(latin1.slice(0, 200_000)) || /\/Encrypt\b/.test(latin1.slice(-200_000));
   const objectDictsById = new Map<number, string>();
   const streams: ParsedPdfObjectStream[] = [];
   const pageBounds: Array<{ width: number; height: number; contentObjIds: number[] }> = [];
@@ -417,7 +421,9 @@ function parsePdfObjectsAndMediaBoxes(latin1: string): {
       const dictText = body.slice(0, streamKwIdx + 2);
       objectDictsById.set(objId, dictText);
 
-      const streamMarkerMatch = />>\s*stream\r?\n/.exec(body.slice(streamKwIdx));
+      const streamMarkerRe = />>\s*stream\r?\n/y;
+      streamMarkerRe.lastIndex = streamKwIdx;
+      const streamMarkerMatch = streamMarkerRe.exec(body);
       if (streamMarkerMatch) {
         const dataStart = streamKwIdx + streamMarkerMatch[0].length;
         let dataEnd = body.lastIndexOf('endstream');
@@ -478,11 +484,12 @@ function buildTextPageFromPlacements(
   placements: RawTextPlacement[]
 ): PdfExtractedPage | null {
   if (placements.length === 0) return null;
-  const maxY = Math.max(height, ...placements.map((p) => p.yPdf + p.fontSize + 8));
-  const maxX = Math.max(
-    width,
-    ...placements.map((p) => p.x + p.text.length * (p.fontSize * 0.55) + 8)
-  );
+  let maxY = height;
+  let maxX = width;
+  for (const p of placements) {
+    maxY = Math.max(maxY, p.yPdf + p.fontSize + 8);
+    maxX = Math.max(maxX, p.x + p.text.length * (p.fontSize * 0.55) + 8);
+  }
 
   const words: PdfExtractedTextWord[] = [];
   for (const p of placements) {
@@ -646,19 +653,29 @@ export function extractPdfDocumentPages(
   }
 
   const textPages: PdfExtractedPage[] = [];
+  let decodedBudget = MAX_PDF_TOTAL_DECODED_BYTES;
+  let placementBudget = MAX_PDF_PLACEMENTS;
+  const decodeStream = (st: ParsedPdfObjectStream): string | null => {
+    if (decodedBudget <= 0 || placementBudget <= 0) return null;
+    const decoded = /\/FlateDecode\b/.test(st.dictText) ? tryDecompressFlate(st.rawStreamBytes) : st.rawStreamBytes;
+    if (!decoded || decoded.byteLength > decodedBudget) return null;
+    decodedBudget -= decoded.byteLength;
+    return bytesToLatin1(decoded);
+  };
+  const takePlacements = (text: string, into: RawTextPlacement[]): void => {
+    const found = extractTextPlacementsFromContentStream(text);
+    into.push(...found.slice(0, placementBudget));
+    placementBudget -= Math.min(found.length, placementBudget);
+  };
   if (pageBounds.length > 0) {
     for (let pIdx = 0; pIdx < Math.min(pageBounds.length, maxPages); pIdx++) {
       const pb = pageBounds[pIdx];
       const placements: RawTextPlacement[] = [];
-      for (const contentId of pb.contentObjIds) {
+      for (const contentId of new Set(pb.contentObjIds)) {
         const st = streamById.get(contentId);
         if (!st) continue;
-        const decodedBytes = /\/FlateDecode\b/.test(st.dictText)
-          ? tryDecompressFlate(st.rawStreamBytes)
-          : st.rawStreamBytes;
-        if (!decodedBytes) continue;
-        const contentText = bytesToLatin1(decodedBytes);
-        placements.push(...extractTextPlacementsFromContentStream(contentText));
+        const contentText = decodeStream(st);
+        if (contentText) takePlacements(contentText, placements);
       }
       const textPage = buildTextPageFromPlacements(pIdx, pb.width, pb.height, placements);
       if (textPage && (textPage.rawText || '').length >= 24) {
@@ -667,16 +684,12 @@ export function extractPdfDocumentPages(
     }
   } else {
     const placements: RawTextPlacement[] = [];
+    const seenStreamIds = new Set<number>();
     for (const st of streams) {
-      if (/\/Subtype\s*\/Image\b/.test(st.dictText)) continue;
-      const decodedBytes = /\/FlateDecode\b/.test(st.dictText)
-        ? tryDecompressFlate(st.rawStreamBytes)
-        : st.rawStreamBytes;
-      if (!decodedBytes) continue;
-      const contentText = bytesToLatin1(decodedBytes);
-      if (contentText.includes('BT') && contentText.includes('ET')) {
-        placements.push(...extractTextPlacementsFromContentStream(contentText));
-      }
+      if (/\/Subtype\s*\/Image\b/.test(st.dictText) || seenStreamIds.has(st.objId)) continue;
+      seenStreamIds.add(st.objId);
+      const contentText = decodeStream(st);
+      if (contentText?.includes('BT') && contentText.includes('ET')) takePlacements(contentText, placements);
     }
     const textPage = buildTextPageFromPlacements(0, 792, 612, placements);
     if (textPage && (textPage.rawText || '').length >= 24) {

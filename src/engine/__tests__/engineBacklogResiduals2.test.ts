@@ -1513,7 +1513,8 @@ describe('createGenericLanWebRtcSession', () => {
     );
     expect(messages).toEqual(['herd data']);
     channel.receive(JSON.stringify({ kind: 'engine-lan-chunk-v1', transferId: 't2', index: 0, total: 9999, data: 'x' }));
-    expect(messages[messages.length - 1]).toContain('9999');
+    // Out-of-bounds chunk frames are dropped, not passed to the text handler.
+    expect(messages).toEqual(['herd data']);
     channel.receive('{broken json');
     expect(messages[messages.length - 1]).toBe('{broken json');
     channel.receive(JSON.stringify({ hello: 'plain text message' }));

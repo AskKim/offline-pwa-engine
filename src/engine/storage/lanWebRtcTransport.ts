@@ -67,6 +67,11 @@ interface ChunkFrame {
 const MAX_INCOMPLETE_CHUNK_TRANSFERS = 16;
 /** Incomplete transfers older than this are dropped before a new frame is accepted. */
 const INCOMPLETE_CHUNK_TTL_MS = 60_000;
+/** Largest chunk frame accepted; the sender default is 16,384 chars. */
+const MAX_CHUNK_DATA_CHARS = 262_144;
+/** Largest reassembled message: 2,048 chunks at the sender default size. */
+const MAX_TRANSFER_CHARS = 2048 * 16_384;
+const MAX_CHUNK_TOTAL = 2048;
 
 export function supportsLanWebRtcP2p(): boolean {
   return typeof RTCPeerConnection !== 'undefined';
@@ -120,8 +125,13 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
   const channelLabel = options.dataChannelLabel || 'engine-lan-sync';
   const chunkKind = options.chunkKind || 'engine-lan-chunk-v1';
   const signalPrefixLabel = options.signalPrefixLabel || 'LAN1:...';
-  const iceGatherTimeoutMs = options.iceGatherTimeoutMs ?? 2200;
-  const chunkSizeChars = options.chunkSizeChars ?? 16384;
+  const iceGatherTimeoutMs = Number.isFinite(options.iceGatherTimeoutMs)
+    ? Math.min(30_000, Math.max(0, options.iceGatherTimeoutMs as number))
+    : 2200;
+  const chunkSizeChars = Number.isFinite(options.chunkSizeChars)
+    ? Math.min(MAX_CHUNK_DATA_CHARS, Math.max(1, Math.floor(options.chunkSizeChars as number)))
+    : 16384;
+  let transferSeq = 0;
 
   let state: GenericLanP2pSessionState = 'idle';
   let pc: RTCPeerConnection | null = null;
@@ -129,7 +139,7 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
   let closed = false;
   const incomingChunkMap = new Map<
     string,
-    { parts: string[]; received: number; total: number; updatedAt: number }
+    { parts: string[]; received: number; total: number; updatedAt: number; chars: number }
   >();
 
   const setState = (next: GenericLanP2pSessionState, detail?: string) => {
@@ -173,9 +183,12 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
             Number.isInteger(frame.index) &&
             Number.isInteger(frame.total) &&
             frame.total > 0 &&
-            frame.total <= 2048 &&
+            frame.total <= MAX_CHUNK_TOTAL &&
             frame.index >= 0 &&
-            frame.index < frame.total
+            frame.index < frame.total &&
+            frame.transferId.length > 0 &&
+            frame.transferId.length <= 128 &&
+            frame.data.length <= MAX_CHUNK_DATA_CHARS
           ) {
             const now = Date.now();
             for (const [id, existing] of incomingChunkMap) {
@@ -195,13 +208,29 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
                 received: 0,
                 total: frame.total,
                 updatedAt: now,
+                chars: 0,
               };
               incomingChunkMap.set(frame.transferId, bucket);
+            }
+            // A frame that disagrees about the transfer shape, repeats an
+            // index with different bytes, or pushes the transfer past its
+            // size bound poisons the bucket: drop it whole rather than
+            // splicing two messages into one (Helium 6.10).
+            if (
+              frame.total !== bucket.total ||
+              (bucket.parts[frame.index] !== undefined &&
+                bucket.parts[frame.index] !== frame.data) ||
+              bucket.chars + (bucket.parts[frame.index] === undefined ? frame.data.length : 0) >
+                MAX_TRANSFER_CHARS
+            ) {
+              incomingChunkMap.delete(frame.transferId);
+              return;
             }
             bucket.updatedAt = now;
             if (bucket.parts[frame.index] === undefined) {
               bucket.parts[frame.index] = frame.data;
               bucket.received += 1;
+              bucket.chars += frame.data.length;
             }
             if (bucket.received === bucket.total) {
               incomingChunkMap.delete(frame.transferId);
@@ -209,8 +238,12 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
             }
             return;
           }
+          // It claims to be a chunk frame but breaks the bounds: drop it.
+          // Handing the raw frame to the app would let an oversized or
+          // malformed transfer in through the normal-message door.
+          if (frame.kind === chunkKind) return;
         } catch {
-          // Not a chunk frame we can reassemble: hand the raw text to the normal handler instead of dropping the message
+          // Not JSON at all: hand the raw text to the normal handler instead of dropping the message
         }
       }
       options.onTextMessage(text);
@@ -333,7 +366,16 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
         return;
       }
       const total = Math.ceil(serialized.length / chunkSizeChars);
-      const transferId = `${options.deviceId}-${Date.now().toString(36)}`;
+      if (total > MAX_CHUNK_TOTAL || serialized.length > MAX_TRANSFER_CHARS) {
+        throw new Error(
+          `Message is too large for LAN transfer (${serialized.length.toLocaleString('en-US')} characters; limit ${MAX_TRANSFER_CHARS.toLocaleString('en-US')}). Split it or use a file export.`
+        );
+      }
+      // Monotonic sequence + random suffix: Date.now() alone collides for
+      // two multi-chunk sends inside the same millisecond.
+      transferSeq += 1;
+      const rand = Math.floor(Math.random() * 0xffffffff).toString(36);
+      const transferId = `${options.deviceId}-${Date.now().toString(36)}-${transferSeq.toString(36)}-${rand}`;
       for (let i = 0; i < total; i++) {
         const chunk: ChunkFrame = {
           kind: chunkKind,

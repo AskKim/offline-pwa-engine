@@ -16,6 +16,64 @@ An open-source **offline-first web app engine** with **local SQLite**, **ES2018 
 
 **What this is not:** It is not a hosted SaaS backend, not a no-code drag-and-drop builder, and not a proprietary app-store wrapper.
 
+## Install and quickstart
+
+The package is pre-1.0 and published under the npm `alpha` tag:
+
+```bash
+npm install @askkim/offline-pwa-engine@alpha
+```
+
+**What ships is TypeScript source, not a compiled `dist/`.** Your bundler
+compiles it, so your build target decides the final JavaScript level (the
+source itself is written to an ES2018 ceiling). The shipped source imports
+itself through the `@engine/*`, `@features/*` and `@utils/*` aliases, so a
+consuming app must map those aliases into `node_modules` — in Vite:
+
+```ts
+// vite.config.ts
+resolve: {
+  alias: [
+    { find: '@engine', replacement: path.resolve(__dirname, 'node_modules/@askkim/offline-pwa-engine/src/engine') },
+    { find: '@features', replacement: path.resolve(__dirname, 'node_modules/@askkim/offline-pwa-engine/src/features') },
+    { find: '@utils', replacement: path.resolve(__dirname, 'node_modules/@askkim/offline-pwa-engine/src/utils') },
+  ],
+}
+```
+
+and the matching `paths` in `tsconfig.json`:
+
+```json
+{
+  "compilerOptions": {
+    "paths": {
+      "@engine/*": ["./node_modules/@askkim/offline-pwa-engine/src/engine/*"],
+      "@features/*": ["./node_modules/@askkim/offline-pwa-engine/src/features/*"],
+      "@utils/*": ["./node_modules/@askkim/offline-pwa-engine/src/utils/*"]
+    }
+  }
+}
+```
+
+Then import by alias (the same paths the package's own `exports` subpaths
+mirror, e.g. `@askkim/offline-pwa-engine/engine/storage`):
+
+```ts
+import { MemoryStorageAdapter } from '@engine/storage/browserStorageAdapters';
+
+const adapter = new MemoryStorageAdapter();
+await adapter.initialize();
+await adapter.setItem('demo:key', 'hello-offline');
+const value = await adapter.getItem('demo:key');
+```
+
+Optional peers stay optional: install `react`/`react-dom` only for the
+`./react/*` hooks, and `@sqlite.org/sqlite-wasm` or `sql.js` only for the
+SQLite storage lanes you use. **The engine does not ship a service worker**:
+offline caching of your app shell is your app's own service worker to write
+and register; the engine provides the storage, sync and codec primitives
+that run once the shell loads.
+
 ## Optional subpaths
 
 Optional capabilities are opt-in through their own subpaths. They are not exported from the root entry.
