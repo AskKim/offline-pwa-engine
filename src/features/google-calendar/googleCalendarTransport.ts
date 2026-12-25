@@ -16,7 +16,7 @@
  * token, and supplies them here.
  */
 
-import { toBase64Url } from '@engine/binaryEncoding';
+import { base64ToBytesPure, bytesToUtf8String, toBase64Url } from '@engine/binaryEncoding';
 
 export const GOOGLE_CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
@@ -149,6 +149,14 @@ export interface GoogleCalendarTransportOptions {
   onServerDateHeader?: (dateHeader: string | null | undefined) => void;
 }
 
+/** Calls the host `fetch`, or throws one plain sentence on a runtime that has none. */
+function requireFetch(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
+  if (typeof fetch !== 'function') {
+    throw new Error('Calendar sync needs network access on this device.');
+  }
+  return fetch(input, init);
+}
+
 /** Reads an id_token's claims; only used to label the connected account. */
 function decodeJwtClaims(idToken: string | undefined): Record<string, unknown> | null {
   if (!idToken) return null;
@@ -159,7 +167,7 @@ function decodeJwtClaims(idToken: string | undefined): Record<string, unknown> |
       .replace(/-/g, '+')
       .replace(/_/g, '/')
       .padEnd(Math.ceil(part.length / 4) * 4, '=');
-    return JSON.parse(atob(padded)) as Record<string, unknown>;
+    return JSON.parse(bytesToUtf8String(base64ToBytesPure(padded))) as Record<string, unknown>;
   } catch {
     // Deliberately silent: an unreadable label claim costs the account name, never the token.
     return null;
@@ -443,7 +451,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       redirect_uri: pending.redirectUri || options.resolveRedirectUri(),
     });
 
-    const res = await fetch(GOOGLE_CALENDAR_TOKEN_ENDPOINT, {
+    const res = await requireFetch(GOOGLE_CALENDAR_TOKEN_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
@@ -478,7 +486,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     accessToken: string
   ): Promise<GoogleCalendarOption[]> {
     options.assertOnline?.();
-    const res = await fetch(
+    const res = await requireFetch(
       'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer',
       {
         headers: {
@@ -542,7 +550,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       if (!payload) continue;
 
       try {
-        let res = await fetch(
+        let res = await requireFetch(
           `https://www.googleapis.com/calendar/v3/calendars/${targetId}/events`,
           {
             method: 'POST',
@@ -555,7 +563,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
         );
         // Deterministic event ID already exists on Google Calendar -> update in place (prevents duplicates)
         if (res.status === 409 && payload.id) {
-          res = await fetch(
+          res = await requireFetch(
             `https://www.googleapis.com/calendar/v3/calendars/${targetId}/events/${encodeURIComponent(payload.id)}`,
             {
               method: 'PUT',
@@ -627,7 +635,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       maxResults: String(maxResults),
     });
 
-    const res = await fetch(
+    const res = await requireFetch(
       `https://www.googleapis.com/calendar/v3/calendars/${targetId}/events?${query.toString()}`,
       { headers: { Authorization: `Bearer ${params.accessToken}` } }
     );
@@ -697,7 +705,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     do {
       const query = new URLSearchParams({ maxResults: '250' });
       if (pageToken) query.set('pageToken', pageToken);
-      const res = await fetch(
+      const res = await requireFetch(
         `https://www.googleapis.com/calendar/v3/users/me/calendarList?${query.toString()}`,
         { headers: { Authorization: `Bearer ${accessToken}` } }
       );
@@ -753,7 +761,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       if (params.timeMinIso) query.set('timeMin', params.timeMinIso);
       if (params.timeMaxIso) query.set('timeMax', params.timeMaxIso);
       if (pageToken) query.set('pageToken', pageToken);
-      const res = await fetch(
+      const res = await requireFetch(
         `https://www.googleapis.com/calendar/v3/calendars/${targetId}/events?${query.toString()}`,
         { headers: { Authorization: `Bearer ${params.accessToken}` } }
       );
