@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Storage fallback: when every persistent adapter fails and the app opens on the memory store, the keeper is now warned instead of getting a store that looks normal and loses everything on page close. A new `memory-only` warning says `This device could not save to its own storage. Anything you add now will be gone when you close this page.`, and the diagnostic log records `STORAGE_MEMORY_ONLY_FALLBACK`. With `allowMemoryFallback: false` the adapter still throws the same sentence and reports no warning.
+
 - Storage barrel: `sql.js` now loads with a dynamic import only when `SqliteWasmStorageAdapter` starts, so importing the storage barrel or the engine root no longer needs `sql.js` installed. The adapter stays exported from the barrel, its public API and options are unchanged, and starting the SQLite path without `sql.js` rejects with one plain sentence, `The SQLite database driver is not installed on this device.`
 
 - Google Calendar transport: the PKCE digest hashes with the engine's UTF-8 encoder, and every query string and callback URL reads through guarded helpers with pure fallbacks, so the transport runs on a runtime with no global `TextEncoder`, `URLSearchParams` or `URL`. When a global is present the output is unchanged; on the fallback path an href the pure parser cannot read throws a plain sentence instead of building a wrong URL.

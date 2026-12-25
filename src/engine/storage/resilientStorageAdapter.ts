@@ -471,7 +471,17 @@ export async function createResilientStorageAdapter(
 
   const memory = new MemoryStorageAdapter();
   await memory.initialize();
-  return asRole(memory);
+  const role = asRole(memory);
+  // Every persistent adapter failed: the keeper is about to work on a store that empties when
+  // the page closes. Say so before they add more. A follower tab already reported its own line,
+  // and the first warning wins, so that line stays.
+  reportStorageWarning('memory-only', STORAGE_WARNING_TEXT['memory-only']);
+  bridge.logDiagnostic(
+    'warn',
+    'STORAGE_MEMORY_ONLY_FALLBACK',
+    'Every persistent storage adapter failed; using memory storage, so changes will be lost when the page closes'
+  );
+  return role;
 }
 
 export async function exportPortableStorageBundle(
