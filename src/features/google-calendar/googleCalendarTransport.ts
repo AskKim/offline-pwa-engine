@@ -16,7 +16,12 @@
  * token, and supplies them here.
  */
 
-import { base64ToBytesPure, bytesToUtf8String, toBase64Url } from '@engine/binaryEncoding';
+import {
+  base64ToBytesPure,
+  bytesToUtf8String,
+  toBase64Url,
+  utf8StringToBytes,
+} from '@engine/binaryEncoding';
 
 export const GOOGLE_CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
@@ -157,6 +162,243 @@ function requireFetch(input: URL | RequestInfo, init?: RequestInit): Promise<Res
   return fetch(input, init);
 }
 
+/** The ordered query methods the transport uses from `URLSearchParams`. */
+type UrlQueryParams = Pick<URLSearchParams, 'get' | 'set' | 'delete' | 'toString'>;
+
+/** The parts of a callback or redirect URL the transport reads. */
+interface ParsedHref {
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+  searchParams: UrlQueryParams;
+}
+
+/** Appends the UTF-8 bytes of `text` to `bytes`. */
+function appendUtf8Bytes(bytes: number[], text: string): void {
+  const encoded = utf8StringToBytes(text);
+  for (let i = 0; i < encoded.length; i += 1) bytes.push(encoded[i]);
+}
+
+/** Percent-decodes one `application/x-www-form-urlencoded` name or value. */
+function decodeFormComponent(raw: string): string {
+  const bytes: number[] = [];
+  let literalStart = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '+' || ch === '%') {
+      if (literalStart < i) appendUtf8Bytes(bytes, raw.slice(literalStart, i));
+      if (ch === '+') {
+        bytes.push(0x20);
+      } else {
+        const hex = raw.slice(i + 1, i + 3);
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          bytes.push(parseInt(hex, 16));
+          i += 2;
+        } else {
+          bytes.push(0x25);
+        }
+      }
+      literalStart = i + 1;
+    }
+  }
+  if (literalStart < raw.length) appendUtf8Bytes(bytes, raw.slice(literalStart));
+  return bytesToUtf8String(new Uint8Array(bytes));
+}
+
+/** Parses a query string into ordered name/value pairs. */
+function parseQueryString(input: string): Array<{ name: string; value: string }> {
+  const query = input.startsWith('?') ? input.slice(1) : input;
+  const entries: Array<{ name: string; value: string }> = [];
+  if (!query) return entries;
+  for (const sequence of query.split('&')) {
+    if (!sequence) continue;
+    const equals = sequence.indexOf('=');
+    const rawName = equals === -1 ? sequence : sequence.slice(0, equals);
+    const rawValue = equals === -1 ? '' : sequence.slice(equals + 1);
+    entries.push({ name: decodeFormComponent(rawName), value: decodeFormComponent(rawValue) });
+  }
+  return entries;
+}
+
+/** Encodes one name or value the way `URLSearchParams.toString()` does. */
+function encodeFormComponent(value: string): string {
+  let out = '';
+  const bytes = utf8StringToBytes(value);
+  for (let i = 0; i < bytes.length; i += 1) {
+    const byte = bytes[i];
+    const safe =
+      (byte >= 0x30 && byte <= 0x39) ||
+      (byte >= 0x41 && byte <= 0x5a) ||
+      (byte >= 0x61 && byte <= 0x7a) ||
+      byte === 0x2a || // *
+      byte === 0x2d || // -
+      byte === 0x2e || // .
+      byte === 0x5f; // _
+    if (safe) out += String.fromCharCode(byte);
+    else if (byte === 0x20) out += '+';
+    else out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }
+  return out;
+}
+
+/** Guarded query list with a pure fallback for a runtime that has no `URLSearchParams`. */
+class PureQueryParams implements UrlQueryParams {
+  private entries: Array<{ name: string; value: string }> = [];
+
+  constructor(init?: Record<string, string> | string) {
+    if (typeof init === 'string') {
+      this.entries = parseQueryString(init);
+    } else if (init) {
+      this.entries = Object.keys(init).map((name) => ({ name, value: init[name] }));
+    }
+  }
+
+  get(name: string): string | null {
+    const found = this.entries.find((entry) => entry.name === name);
+    return found ? found.value : null;
+  }
+
+  set(name: string, value: string): void {
+    let replaced = false;
+    const next: Array<{ name: string; value: string }> = [];
+    for (const entry of this.entries) {
+      if (entry.name === name) {
+        if (!replaced) {
+          next.push({ name, value });
+          replaced = true;
+        }
+      } else {
+        next.push(entry);
+      }
+    }
+    if (!replaced) next.push({ name, value });
+    this.entries = next;
+  }
+
+  delete(name: string): void {
+    this.entries = this.entries.filter((entry) => entry.name !== name);
+  }
+
+  toString(): string {
+    return this.entries
+      .map((entry) => `${encodeFormComponent(entry.name)}=${encodeFormComponent(entry.value)}`)
+      .join('&');
+  }
+}
+
+/** Guarded query constructor: the host `URLSearchParams` when present, else the pure list. */
+function createQueryParams(init: Record<string, string>): UrlQueryParams {
+  if (typeof URLSearchParams === 'function') return new URLSearchParams(init);
+  return new PureQueryParams(init);
+}
+
+/** Removes `.` and `..` segments the way a browser URL does. */
+function normalizePathname(raw: string): string {
+  const parts = raw.split('/');
+  const stack: string[] = [];
+  for (let i = 1; i < parts.length; i += 1) {
+    const part = parts[i];
+    if (part === '.') {
+      if (i === parts.length - 1) stack.push('');
+    } else if (part === '..') {
+      if (stack.length > 0) stack.pop();
+      if (i === parts.length - 1) stack.push('');
+    } else {
+      stack.push(part);
+    }
+  }
+  return `/${stack.join('/')}`;
+}
+
+/** Percent-encodes the characters a browser URL encodes in a pathname. */
+function encodePathname(pathname: string): string {
+  let out = '';
+  for (const char of pathname) {
+    const code = char.codePointAt(0) ?? 0;
+    const encode =
+      code <= 0x20 ||
+      code >= 0x7f ||
+      char === '"' ||
+      char === '#' ||
+      char === '<' ||
+      char === '>' ||
+      char === '?' ||
+      char === '`' ||
+      char === '{' ||
+      char === '}';
+    if (!encode) {
+      out += char;
+      continue;
+    }
+    const bytes = utf8StringToBytes(char);
+    for (let i = 0; i < bytes.length; i += 1) {
+      out += `%${bytes[i].toString(16).toUpperCase().padStart(2, '0')}`;
+    }
+  }
+  return out;
+}
+
+class PureParsedHref implements ParsedHref {
+  readonly pathname: string;
+  readonly hash: string;
+  readonly searchParams: PureQueryParams;
+
+  constructor(pathname: string, hash: string, searchParams: PureQueryParams) {
+    this.pathname = pathname;
+    this.hash = hash;
+    this.searchParams = searchParams;
+  }
+
+  get search(): string {
+    const query = this.searchParams.toString();
+    return query ? `?${query}` : '';
+  }
+}
+
+/**
+ * Pure parser for the absolute `scheme://host/path?query#hash` location URL. Throws instead of
+ * guessing when the href has another shape, so the transport never builds a wrong URL.
+ */
+function parsePureHref(href: string): ParsedHref {
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(href);
+  if (!schemeMatch) throw new Error('Cannot read the callback URL on this device.');
+  const scheme = schemeMatch[1].toLowerCase();
+  if (['http', 'https', 'ws', 'wss', 'ftp', 'file'].indexOf(scheme) === -1) {
+    throw new Error('Cannot read the callback URL on this device.');
+  }
+  const afterSlashes = href.slice(schemeMatch[0].length);
+  let authorityEnd = afterSlashes.length;
+  for (let i = 0; i < afterSlashes.length; i += 1) {
+    const ch = afterSlashes[i];
+    if (ch === '/' || ch === '\\' || ch === '?' || ch === '#') {
+      authorityEnd = i;
+      break;
+    }
+  }
+  const authority = afterSlashes.slice(0, authorityEnd);
+  if (scheme !== 'file' && authority.length === 0) {
+    throw new Error('Cannot read the callback URL on this device.');
+  }
+  const rest = afterSlashes.slice(authorityEnd);
+  const hashIndex = rest.indexOf('#');
+  const hash = hashIndex === -1 ? '' : rest.slice(hashIndex);
+  const beforeHash = hashIndex === -1 ? rest : rest.slice(0, hashIndex);
+  const queryIndex = beforeHash.indexOf('?');
+  let rawPath = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const rawQuery = queryIndex === -1 ? '' : beforeHash.slice(queryIndex + 1);
+  if (scheme !== 'file') rawPath = rawPath.replace(/\\/g, '/');
+  if (rawPath === '') rawPath = '/';
+  if (!rawPath.startsWith('/')) rawPath = `/${rawPath}`;
+  const pathname = encodePathname(normalizePathname(rawPath));
+  return new PureParsedHref(pathname, hash, new PureQueryParams(rawQuery));
+}
+
+/** Guarded URL parser: the host `URL` when present, else the pure parser. */
+function parseHref(href: string): ParsedHref {
+  if (typeof URL === 'function') return new URL(href);
+  return parsePureHref(href);
+}
+
 /** Reads an id_token's claims; only used to label the connected account. */
 function decodeJwtClaims(idToken: string | undefined): Record<string, unknown> | null {
   if (!idToken) return null;
@@ -237,7 +479,8 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     const verifierBytes = new Uint8Array(32);
     cryptoApi.getRandomValues(verifierBytes);
     const codeVerifier = toBase64Url(verifierBytes);
-    const digest = await cryptoApi.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+    const verifierBytesToHash = new Uint8Array(utf8StringToBytes(codeVerifier));
+    const digest = await cryptoApi.subtle.digest('SHA-256', verifierBytesToHash);
     const codeChallenge = toBase64Url(new Uint8Array(digest));
     const stateBytes = new Uint8Array(16);
     cryptoApi.getRandomValues(stateBytes);
@@ -261,7 +504,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       );
     }
 
-    const params = new URLSearchParams({
+    const params = createQueryParams({
       client_id: cleanClientId,
       redirect_uri: redirectUri,
       response_type: 'code',
@@ -317,7 +560,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
 
     let code: string | null = null;
     let oauthError: string | null = null;
-    let url: URL | null = null;
+    let url: ParsedHref | null = null;
     if (nativeResult) {
       code = nativeResult.code || null;
       if (nativeResult.outcome === 'cancelled' || nativeResult.outcome === 'error') {
@@ -325,7 +568,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
           nativeResult.error || (nativeResult.outcome === 'cancelled' ? 'access_denied' : null);
       }
     } else {
-      url = new URL(href);
+      url = parseHref(href);
       returnedState = url.searchParams.get('state');
       if (!returnedState || !returnedState.startsWith(options.oauthStatePrefix)) {
         return { handled: false };
@@ -443,7 +686,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       };
     }
 
-    const body = new URLSearchParams({
+    const body = createQueryParams({
       client_id: pending.clientId,
       code,
       code_verifier: pending.codeVerifier,
@@ -627,7 +870,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     const timeMin = new Date(Number.isFinite(timeMinMs) ? timeMinMs : Date.now()).toISOString();
     const timeMax = new Date(Date.parse(timeMin) + days * 86400000).toISOString();
     const targetId = encodeURIComponent(params.calendarId || 'primary');
-    const query = new URLSearchParams({
+    const query = createQueryParams({
       timeMin,
       timeMax,
       singleEvents: 'true',
@@ -703,7 +946,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     const seenTokens = new Set<string>();
     let pageToken = '';
     do {
-      const query = new URLSearchParams({ maxResults: '250' });
+      const query = createQueryParams({ maxResults: '250' });
       if (pageToken) query.set('pageToken', pageToken);
       const res = await requireFetch(
         `https://www.googleapis.com/calendar/v3/users/me/calendarList?${query.toString()}`,
@@ -753,7 +996,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     let pageToken = '';
     const targetId = encodeURIComponent(params.calendar.id || 'primary');
     do {
-      const query = new URLSearchParams({
+      const query = createQueryParams({
         singleEvents: 'true',
         orderBy: 'startTime',
         maxResults: '2500',

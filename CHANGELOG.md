@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Google Calendar transport: the PKCE digest hashes with the engine's UTF-8 encoder, and every query string and callback URL reads through guarded helpers with pure fallbacks, so the transport runs on a runtime with no global `TextEncoder`, `URLSearchParams` or `URL`. When a global is present the output is unchanged; on the fallback path an href the pure parser cannot read throws a plain sentence instead of building a wrong URL.
+
 - Google Calendar transport: the id_token label is read with the engine's own base64 decoder and UTF-8 reader, so it works on a runtime with no global `atob`. A runtime with no `fetch` now fails with one plain sentence, `Calendar sync needs network access on this device.`, instead of a bare `ReferenceError`. Old callers see no change.
 
 - CSV and text reader: reads a file on a runtime with no global `TextDecoder`, using hand decoders for UTF-8, UTF-16LE, UTF-16BE and Windows-1252, and gives the same text as before when `TextDecoder` is present.
