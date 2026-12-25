@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- CSV and text reader: reads a file on a runtime with no global `TextDecoder`, using hand decoders for UTF-8, UTF-16LE, UTF-16BE and Windows-1252, and gives the same text as before when `TextDecoder` is present.
+
 - Restore says what went wrong with the file the keeper picked. `tryExtractGenericEncryptedEnvelopeFromZip` keeps returning `null`, and now takes an optional `onReject` callback that receives one plain sentence for an empty file, a file that is not a locked backup, a locked file with no backup data, a payload over the size limit, an unreadable header, or a damaged ZIP (the ZIP message is passed through instead of dropped). Old callers see no change.
 - Restore says when the app was left unchanged. When a write fails and the rollback succeeds, `restorePortableStorageBundle` now throws `Portable storage bundle restore failed (<reason>). The previous entries were put back, so this app still holds the data it had before the restore.` instead of the bare adapter error.
 

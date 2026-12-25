@@ -129,22 +129,139 @@ function detectUnbommedUtf16(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null 
   return null;
 }
 
+function textDecoderAvailable(): boolean {
+  return typeof TextDecoder === 'function';
+}
+
+function isValidUtf8(bytes: Uint8Array): boolean {
+  let i = 0;
+  while (i < bytes.byteLength) {
+    const byte = bytes[i];
+    if (byte <= 0x7f) {
+      i += 1;
+      continue;
+    }
+    let needed = 0;
+    let min = 0;
+    let code = 0;
+    if (byte >= 0xc2 && byte <= 0xdf) {
+      needed = 1;
+      min = 0x80;
+      code = byte & 0x1f;
+    } else if (byte >= 0xe0 && byte <= 0xef) {
+      needed = 2;
+      min = 0x800;
+      code = byte & 0x0f;
+    } else if (byte >= 0xf0 && byte <= 0xf4) {
+      needed = 3;
+      min = 0x10000;
+      code = byte & 0x07;
+    } else {
+      return false;
+    }
+    if (i + needed >= bytes.byteLength) return false;
+    for (let k = 1; k <= needed; k += 1) {
+      const next = bytes[i + k];
+      if ((next & 0xc0) !== 0x80) return false;
+      code = (code << 6) | (next & 0x3f);
+    }
+    if (code < min || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return false;
+    i += needed + 1;
+  }
+  return true;
+}
+
+function decodeUtf8Bytes(bytes: Uint8Array, fatal: boolean): string {
+  if (!textDecoderAvailable()) {
+    if (fatal && !isValidUtf8(bytes)) {
+      throw new Error('Invalid UTF-8 byte sequence');
+    }
+    return bytesToUtf8String(bytes);
+  }
+  return new TextDecoder('utf-8', { fatal }).decode(bytes);
+}
+
+function decodeUtf16LeBytes(bytes: Uint8Array): string {
+  if (textDecoderAvailable()) {
+    try {
+      return new TextDecoder('utf-16le', { fatal: false }).decode(bytes);
+    } catch {
+      // Fall through to the hand decoder below when the runtime rejects the label.
+    }
+  }
+  const length = bytes.byteLength - (bytes.byteLength % 2);
+  const chars: string[] = [];
+  for (let i = 0; i < length; i += 2) {
+    chars.push(String.fromCharCode(bytes[i] | (bytes[i + 1] << 8)));
+  }
+  return chars.join('');
+}
+
+function swapBytePairs(bytes: Uint8Array): Uint8Array {
+  const length = bytes.byteLength - (bytes.byteLength % 2);
+  const swapped = new Uint8Array(length);
+  for (let i = 0; i < length; i += 2) {
+    swapped[i] = bytes[i + 1];
+    swapped[i + 1] = bytes[i];
+  }
+  return swapped;
+}
+
+function decodeUtf16BeBytes(bytes: Uint8Array): string {
+  if (textDecoderAvailable()) {
+    try {
+      return new TextDecoder('utf-16be', { fatal: false }).decode(bytes);
+    } catch {
+      // Fall through to the byte-swapped decoder below when utf-16be is unsupported.
+    }
+  }
+  return decodeUtf16LeBytes(swapBytePairs(bytes));
+}
+
+// Windows-1252 code points for bytes 0x80 to 0x9F; every other byte maps to itself.
+const WINDOWS_1252_HIGH = [
+  0x20ac, 0x81, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
+  0x0152, 0x8d, 0x017d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x9d, 0x017e, 0x0178,
+];
+
+function decodeWindows1252Bytes(bytes: Uint8Array): string {
+  if (textDecoderAvailable()) {
+    try {
+      return new TextDecoder('windows-1252', { fatal: false }).decode(bytes);
+    } catch {
+      // Fall through to the hand decoder below when the runtime lacks this label.
+    }
+  }
+  const chars: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    const byte = bytes[i];
+    chars.push(
+      String.fromCharCode(
+        byte >= 0x80 && byte <= 0x9f ? WINDOWS_1252_HIGH[byte - 0x80] : byte
+      )
+    );
+  }
+  return chars.join('');
+}
+
 /**
  * Decodes raw file bytes cleanly across UTF-8 (with or without BOM), UTF-16LE/BE (BOM or heuristic),
  * and legacy Windows-1252 / Latin-1 exports from desktop spreadsheet programs (e.g. Excel CSV).
+ * Runs with or without a global `TextDecoder`, so the same import works on a runtime that has none.
  */
 export function decodeTextBytes(bytes: Uint8Array): string {
   if (bytes.byteLength === 0) return '';
 
   // UTF-8 BOM: EF BB BF
   if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    return stripBom(new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(3)));
+    return stripBom(decodeUtf8Bytes(bytes.subarray(3), false));
   }
 
   // UTF-16LE BOM: FF FE
   if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
     try {
-      return stripBom(new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2)));
+      return stripBom(decodeUtf16LeBytes(bytes.subarray(2)));
     } catch {
       // UTF-16LE decoder rejected these bytes: try the next BOM branch, then plain UTF-8 below
     }
@@ -153,16 +270,11 @@ export function decodeTextBytes(bytes: Uint8Array): string {
   // UTF-16BE BOM: FE FF
   if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
     try {
-      return stripBom(new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2)));
+      return stripBom(decodeUtf16BeBytes(bytes.subarray(2)));
     } catch {
-      // Manual byte-swap fallback to utf-16le if runtime lacks utf-16be
+      // Byte-swap fallback keeps a big-endian export readable on any runtime.
       const aligned = bytes.subarray(2, bytes.byteLength - ((bytes.byteLength - 2) % 2));
-      const swapped = new Uint8Array(aligned.length);
-      for (let i = 0; i < aligned.length; i += 2) {
-        swapped[i] = aligned[i + 1];
-        swapped[i + 1] = aligned[i];
-      }
-      return stripBom(new TextDecoder('utf-16le', { fatal: false }).decode(swapped));
+      return stripBom(decodeUtf16LeBytes(swapBytePairs(aligned)));
     }
   }
 
@@ -170,30 +282,26 @@ export function decodeTextBytes(bytes: Uint8Array): string {
   const utf16Hint = detectUnbommedUtf16(bytes);
   if (utf16Hint) {
     try {
-      return stripBom(new TextDecoder(utf16Hint, { fatal: false }).decode(bytes));
+      return stripBom(
+        utf16Hint === 'utf-16be' ? decodeUtf16BeBytes(bytes) : decodeUtf16LeBytes(bytes)
+      );
     } catch {
-      // Fallback: manual byte-swap decode when TextDecoder rejects utf-16be.
+      // Fallback: byte-swap decode when the big-endian path rejects these bytes.
       if (utf16Hint === 'utf-16be') {
-        const len = bytes.byteLength - (bytes.byteLength % 2);
-        const swapped = new Uint8Array(len);
-        for (let i = 0; i < len; i += 2) {
-          swapped[i] = bytes[i + 1];
-          swapped[i + 1] = bytes[i];
-        }
-        return stripBom(new TextDecoder('utf-16le', { fatal: false }).decode(swapped));
+        return stripBom(decodeUtf16LeBytes(swapBytePairs(bytes)));
       }
     }
   }
 
   // Strict UTF-8 first, falling back to Windows-1252 when invalid multibyte sequences appear
   try {
-    return stripBom(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return stripBom(decodeUtf8Bytes(bytes, true));
   } catch {
     try {
-      return stripBom(new TextDecoder('windows-1252', { fatal: false }).decode(bytes));
+      return stripBom(decodeWindows1252Bytes(bytes));
     } catch {
       // Fallback: non-fatal utf-8 decode when windows-1252 is unavailable.
-      return stripBom(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+      return stripBom(decodeUtf8Bytes(bytes, false));
     }
   }
 }
