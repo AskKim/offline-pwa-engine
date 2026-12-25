@@ -39,8 +39,8 @@
       "import": "./src/engine/index.ts"
     },
     "./engine/*": {
-      "types": "./src/engine/*",
-      "import": "./src/engine/*"
+      "types": "./src/engine/*.ts",
+      "import": "./src/engine/*.ts"
     },
     "./features": {
       "types": "./src/features/index.ts",

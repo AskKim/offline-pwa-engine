@@ -5,7 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-- Docs: `skills/add-offline-sqlite-screen/SKILL.md` now shows the engine's real storage API (`IndexedDbStorageAdapter` with its options object and `initialize()`), and no longer names an app-side opener, router helper or `npm run build` that the engine does not ship.
+- Package: the `./engine/*` subpath export now names `.ts` files, so TypeScript resolves the deep imports the skills recipe shows. Before this, `tsc` reported TS2307 on them and only `tsx` could load them.
+- Docs: `skills/add-offline-sqlite-screen/SKILL.md` now shows the engine's real storage API (`IndexedDbStorageAdapter` with its options object and `initialize()`), says the route step needs an app that already has a router and shows the smallest route entry, and no longer names an app-side opener, a router helper or a bundling step the engine does not have.
 - Docs: `README.md` Quick Verification names Node.js 20 or newer and the config files the commands read; `CONTRIBUTING.md` names this project instead of the consuming app.
 
 ## [0.1.0-alpha.4] - 2026-12-24

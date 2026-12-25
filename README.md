@@ -43,7 +43,7 @@ Keep these files beside `package.json`, because the commands below read them: `p
 npm ci && npm run typecheck && npm run test
 ```
 
-There is no `npm run build` script in the engine. A consuming app owns its own build.
+The engine ships no build script. A consuming app owns its own build. This repository has no bundling step of its own.
 
 ## What This License Means for You
 
