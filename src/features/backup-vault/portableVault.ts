@@ -30,6 +30,13 @@ import type { IFeatureModule } from '../featureModule.interface';
 
 const PORTABLE_VAULT_FORMAT = 'engine-portable-vault-v1' as const;
 
+/**
+ * The highest envelope `schemaVersion` this build can read. A file above this number was written by
+ * a newer app, so restoring it would drop data this build does not understand. Bump this only when a
+ * new version is read by this code, never when a write-side change lands.
+ */
+export const PORTABLE_VAULT_SUPPORTED_SCHEMA_VERSION = 1;
+
 /** The only archive entry this vault format reads or writes. */
 const PORTABLE_VAULT_ENTRY = 'vault-backup.json';
 const PORTABLE_VAULT_ARCHIVE_NAME = 'vault-backup.zip';
@@ -162,6 +169,23 @@ export function parseAndVerifyPortableVault(
   if (candidate.format !== PORTABLE_VAULT_FORMAT || !candidate.bundle) {
     throw new Error('Unsupported portable vault format');
   }
+  const vaultSchemaVersion = candidate.schemaVersion;
+  if (typeof vaultSchemaVersion !== 'number' || !Number.isInteger(vaultSchemaVersion)) {
+    throw new Error(
+      'This backup file does not name a backup version, so this app cannot tell whether it can read it. Make a fresh Backup Copy in this app.'
+    );
+  }
+  if (vaultSchemaVersion < 1) {
+    throw new Error(
+      `This backup names backup version ${vaultSchemaVersion}, which is not a version this app can read. Make a fresh Backup Copy in this app.`
+    );
+  }
+  if (vaultSchemaVersion > PORTABLE_VAULT_SUPPORTED_SCHEMA_VERSION) {
+    throw new Error(
+      `This backup comes from a newer version of the app (backup version ${vaultSchemaVersion}; this app reads up to ${PORTABLE_VAULT_SUPPORTED_SCHEMA_VERSION}). Update the app, then restore this file. Nothing was changed in this app.`
+    );
+  }
+
   const expectedTags =
     typeof expectedAppFormatTag === 'string'
       ? [expectedAppFormatTag]
