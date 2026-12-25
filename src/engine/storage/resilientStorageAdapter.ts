@@ -622,6 +622,11 @@ export async function restorePortableStorageBundle(
           `Portable storage bundle restore failed (${reason}) and the previous entries could not be restored (${rollbackReason})`
         );
       }
+      // The rollback worked, so say so: the keeper needs to know the app is unchanged.
+      const restoredReason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `Portable storage bundle restore failed (${restoredReason}). The previous entries were put back, so this app still holds the data it had before the restore.`
+      );
     }
     throw err;
   }

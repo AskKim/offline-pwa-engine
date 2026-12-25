@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Restore says what went wrong with the file the keeper picked. `tryExtractGenericEncryptedEnvelopeFromZip` keeps returning `null`, and now takes an optional `onReject` callback that receives one plain sentence for an empty file, a file that is not a locked backup, a locked file with no backup data, a payload over the size limit, an unreadable header, or a damaged ZIP (the ZIP message is passed through instead of dropped). Old callers see no change.
+- Restore says when the app was left unchanged. When a write fails and the rollback succeeds, `restorePortableStorageBundle` now throws `Portable storage bundle restore failed (<reason>). The previous entries were put back, so this app still holds the data it had before the restore.` instead of the bare adapter error.
+
 ## [0.1.0-alpha.5] - 2026-12-24
 
 - Backup: a portable vault whose `schemaVersion` is newer than this build no longer restores silently. The read path refuses it with a clear sentence, and refuses a file that names no version or a version below 1. `PORTABLE_VAULT_SUPPORTED_SCHEMA_VERSION` says the highest version this build reads. A restore that used to succeed without a word now stops before it writes anything.
