@@ -16,6 +16,7 @@ import { utf8StringToBytes } from '@engine/binaryEncoding';
 import type { IPlatformBridge, PlatformExportResult } from '@engine/bridge';
 import { escapeSafeHtml, sanitizeSingleLineText } from '@engine/primitives';
 import { createFeatureModule } from '../featureModule.interface';
+import { sanitizePrintStageCss, sanitizePrintStageHtml } from './printStagePresenters';
 import type { IFeatureModule } from '../featureModule.interface';
 
 export type DocumentOrientation = 'portrait' | 'landscape';
@@ -38,6 +39,9 @@ export interface PrintableHtmlPackage {
 
 /**
  * Assembles a self-contained, sanitized HTML document package ready for printing or export.
+ * `bodyHtml` and `customCss` go through the print-stage sanitiser (entity-encoded
+ * `javascript:` URLs, `<link>`, `@import`, and script markup are stripped), so record text
+ * that reaches them cannot run or fetch on the app origin; legitimate print markup is kept.
  *
  * @param spec Title, optional subtitle, body HTML, orientation, custom CSS, and footer
  * @returns Clean PrintableHtmlPackage with title, orientation, HTML string, and byteLength
@@ -64,7 +68,7 @@ export function buildPrintableHtmlDocument(spec: PrintableHtmlSpec): PrintableHt
     '.doc-title { font-size: 16pt; font-weight: 700; margin: 0; }',
     '.doc-subtitle { font-size: 10pt; color: #475569; margin: 4px 0 0; }',
     '.doc-footer { border-top: 1px solid #e2e8f0; margin-top: 16px; padding-top: 6px; font-size: 9pt; color: #64748b; }',
-    spec.customCss ? spec.customCss : '',
+    spec.customCss ? sanitizePrintStageCss(spec.customCss) : '',
     '</style>',
     '</head>',
     '<body>',
@@ -73,7 +77,7 @@ export function buildPrintableHtmlDocument(spec: PrintableHtmlSpec): PrintableHt
     `<h1 class="doc-title">${escapeSafeHtml(safeTitle)}</h1>`,
     safeSubtitle ? `<p class="doc-subtitle">${escapeSafeHtml(safeSubtitle)}</p>` : '',
     '</header>',
-    `<main class="doc-body">${spec.bodyHtml}</main>`,
+    `<main class="doc-body">${sanitizePrintStageHtml(spec.bodyHtml)}</main>`,
     safeFooter ? `<footer class="doc-footer">${escapeSafeHtml(safeFooter)}</footer>` : '',
     '</div>',
     '</body>',

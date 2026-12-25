@@ -376,6 +376,7 @@ interface MockDir {
 interface MockWritable {
   write: (data: BufferSource | string) => Promise<void>;
   close: () => Promise<void>;
+  abort: () => Promise<void>;
 }
 
 interface MockFileHandle {
@@ -438,6 +439,9 @@ function createMockOpfs(options: MockOpfsOptions = {}) {
             offset += part.byteLength;
           }
           dir.files.set(name, joined);
+        },
+        async abort() {
+          staged.length = 0;
         },
       };
     },

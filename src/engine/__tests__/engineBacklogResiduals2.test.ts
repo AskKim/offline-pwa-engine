@@ -919,6 +919,7 @@ describe('OpfsStorageAdapter against an in-memory OPFS', () => {
       createWritable: () => Promise<{
         write: (data: Uint8Array) => Promise<void>;
         close: () => Promise<void>;
+        abort: () => Promise<void>;
       }>;
     }>;
     getDirectoryHandle: (name: string, options?: { create?: boolean }) => Promise<FakeHandle>;
@@ -942,18 +943,27 @@ describe('OpfsStorageAdapter against an in-memory OPFS', () => {
                 return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
               },
             }),
-            createWritable: async () => ({
-              write: async (data: Uint8Array) => {
-                if (failNextWrite) {
-                  failNextWrite = false;
-                  const quota = new Error('quota');
-                  quota.name = 'QuotaExceededError';
-                  throw quota;
-                }
-                files.set(name, new Uint8Array(data));
-              },
-              close: async () => undefined,
-            }),
+            // Spec semantics: staged swap, close() commits, abort() discards.
+            createWritable: async () => {
+              let staged: Uint8Array | null = null;
+              return {
+                write: async (data: Uint8Array) => {
+                  if (failNextWrite) {
+                    failNextWrite = false;
+                    const quota = new Error('quota');
+                    quota.name = 'QuotaExceededError';
+                    throw quota;
+                  }
+                  staged = new Uint8Array(data);
+                },
+                close: async () => {
+                  if (staged) files.set(name, staged);
+                },
+                abort: async () => {
+                  staged = null;
+                },
+              };
+            },
           };
         },
         getDirectoryHandle: async (name, options = {}) => {

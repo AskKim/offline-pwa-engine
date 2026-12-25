@@ -98,15 +98,18 @@ describe('buildPrintableHtmlDocument branch arms', () => {
     expect(pkg.htmlContent).toContain('Foot &lt;script&gt;y&lt;/script&gt;');
   });
 
-  it('leaves bodyHtml script markup as given, because this file never strips body scripts', () => {
+  it('sanitises bodyHtml and customCss instead of inserting them verbatim', () => {
     const pkg = buildPrintableHtmlDocument({
       title: 'Body',
-      bodyHtml: '<p>keep</p><script>alert(1)</script>',
+      bodyHtml:
+        '<p>keep</p><script>alert(1)</script><a href="&#106;avascript:alert(2)">x</a>' +
+        '<link rel="stylesheet" href="https://evil.example/y.css">',
+      customCss: '@import "https://evil.example/x.css"; .doc-body { color: #111; }',
     });
 
-    expect(pkg.htmlContent).toContain(
-      '<main class="doc-body"><p>keep</p><script>alert(1)</script></main>'
-    );
+    expect(pkg.htmlContent).toContain('<main class="doc-body"><p>keep</p><a>x</a></main>');
+    expect(pkg.htmlContent).not.toMatch(/<script|javascript:|<link|@import|evil\.example/i);
+    expect(pkg.htmlContent).toContain('.doc-body { color: #111; }');
   });
 
   it('renders subtitle, footer, landscape orientation and custom CSS when all are supplied', () => {

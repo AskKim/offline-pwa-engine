@@ -4,11 +4,13 @@
  *
  * S2 acceptance: a lifetime writer lease holds one writer per origin, a loser returns null at once
  * and becomes a read-only follower, closing the leader promotes the waiting tab, and a follower
- * shows one quiet "Another tab is saving" line instead of an error. Without Web Locks the current
- * tab is the writer on today's single-tab path.
+ * save rejects loudly (with the one quiet "Another tab is saving" line as the warning) instead of
+ * resolving while dropping the data. Without Web Locks the current tab is the writer on the
+ * single-tab path; a present-but-refusing Web Locks API fails closed as a follower.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acquireWriterLease, FOLLOWER_SAVING_LINE } from '../crossTabSync';
+import { FollowerReadOnlyError } from '../storageAdapter.interface';
 import { MemoryStorageAdapter } from '../browserStorageAdapters';
 import { clearStorageWarning, getStorageWarning } from '../storageWatch';
 import {
@@ -36,12 +38,14 @@ class FakeLockManager {
   private readonly held = new Set<string>();
   private readonly queues = new Map<string, QueueEntry[]>();
   public nullResults = 0;
+  public requests: Array<{ name: string; mode?: string; ifAvailable?: boolean }> = [];
 
   public request<T>(
     name: string,
     opts: { mode?: string; ifAvailable?: boolean; signal?: AbortSignal },
     callback: (lock: { name?: string } | null) => Promise<T>
   ): Promise<T> {
+    this.requests.push({ name, mode: opts.mode, ifAvailable: opts.ifAvailable });
     if (opts.ifAvailable && this.held.has(name)) {
       this.nullResults += 1;
       return Promise.resolve(callback(null)) as Promise<T>;
@@ -109,6 +113,7 @@ const bridge = {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   mocks.loader.mockReset();
   clearStorageWarning();
@@ -120,6 +125,12 @@ describe('writer lease (S2)', () => {
     vi.stubGlobal('navigator', { locks });
 
     const first = await acquireWriterLease({ lockName: 'lease-two-context' });
+    // The lease is an exclusive, ifAvailable probe — never a shared lock two tabs could hold.
+    expect(locks.requests[0]).toEqual({
+      name: 'lease-two-context',
+      mode: 'exclusive',
+      ifAvailable: true,
+    });
     expect(first.isWriter()).toBe(true);
     expect(first.webLocksAvailable).toBe(true);
 
@@ -147,7 +158,7 @@ describe('writer lease (S2)', () => {
     await flush();
   });
 
-  it('treats an absent or rejecting Web Locks API as today\'s single-tab writer path', async () => {
+  it('absent Web Locks is the single-tab writer path; a refusing API fails closed as follower', async () => {
     vi.stubGlobal('navigator', {});
     const noLocks = await acquireWriterLease({ lockName: 'lease-no-locks' });
     expect(noLocks.isWriter()).toBe(true);
@@ -155,14 +166,17 @@ describe('writer lease (S2)', () => {
     expect(noLocks.role()).toBe('writer');
     noLocks.release();
 
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.stubGlobal('navigator', {
       locks: {
         request: vi.fn(() => Promise.reject(new DOMException('Blocked', 'SecurityError'))),
       },
     });
     const rejected = await acquireWriterLease({ lockName: 'lease-rejected' });
-    expect(rejected.isWriter()).toBe(true);
-    expect(rejected.webLocksAvailable).toBe(false);
+    // Fail closed: another tab may hold the lease, so this tab must not become a second writer.
+    expect(rejected.isWriter()).toBe(false);
+    expect(rejected.isFollower()).toBe(true);
+    expect(rejected.webLocksAvailable).toBe(true);
     rejected.release();
   });
 
@@ -180,7 +194,7 @@ describe('writer lease (S2)', () => {
     expect(follower.isFollower()).toBe(true);
   });
 
-  it('never opens the pool for a follower and shows one quiet saving line', async () => {
+  it('never opens the pool for a follower and refuses its saves loudly', async () => {
     const locks = new FakeLockManager();
     vi.stubGlobal('navigator', { locks });
     const pool = new MemoryStorageAdapter();
@@ -207,7 +221,9 @@ describe('writer lease (S2)', () => {
 
     expect(getStorageWarning()?.kind).toBe('follower');
     expect(getStorageWarning()?.message).toContain('Another tab is saving');
-    await expect(follower.setItem('k', 'v')).resolves.toBeUndefined();
+    await expect(follower.setItem('k', 'v')).rejects.toBeInstanceOf(FollowerReadOnlyError);
+    await expect(follower.removeItem('k')).rejects.toBeInstanceOf(FollowerReadOnlyError);
+    await expect(follower.clear()).rejects.toBeInstanceOf(FollowerReadOnlyError);
     expect(getStorageWarning()?.kind).toBe('follower');
     expect(await follower.getItem('k')).toBeNull();
   });
@@ -230,15 +246,17 @@ describe('writer lease (S2)', () => {
 
     expect(await wrapper.isSupported()).toBe(true);
     await wrapper.initialize();
-    await wrapper.setItem('blocked', 'no');
+    await expect(wrapper.setItem('blocked', 'no')).rejects.toBeInstanceOf(FollowerReadOnlyError);
     expect(await base.hasItem('blocked')).toBe(false);
     wrapper.noteFollowerSave();
     expect(getStorageWarning()?.message).toBe(FOLLOWER_SAVING_LINE);
     expect(wrapper.getFollowerNotice()).toBe(FOLLOWER_SAVING_LINE);
-    await expect(wrapper.batch([{ type: 'put', key: 'x', value: '1' }])).resolves.toBeUndefined();
+    await expect(wrapper.batch([{ type: 'put', key: 'x', value: '1' }])).rejects.toBeInstanceOf(
+      FollowerReadOnlyError
+    );
     const tx = await wrapper.beginTransaction();
     await tx.put('t', 'v');
-    await tx.commit();
+    await expect(tx.commit()).rejects.toBeInstanceOf(FollowerReadOnlyError);
     expect(await wrapper.getQuotaInfo()).toEqual({ bytesUsed: 0 });
     expect(await wrapper.keys()).toEqual([]);
     expect(wrapper.capabilities.driver).toBe('memory');

@@ -167,6 +167,11 @@ describe('delimited table parsing branches', () => {
       rows: [],
       warnings: [],
       blankRowCount: 0,
+      truncations: [],
+      truncatedCellCount: 0,
+      truncatedHeaderCount: 0,
+      refusedOverflowRowCount: 0,
+      droppedOverflowCellCount: 0,
     });
   });
 });

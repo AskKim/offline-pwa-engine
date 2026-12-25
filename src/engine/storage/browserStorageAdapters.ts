@@ -10,7 +10,11 @@
  */
 
 import { bytesToUtf8String, utf8StringToBytes } from '../binaryEncoding';
-import { isQuotaExceededError, getSafeIndexedDb as getSafeIdbFactory } from './browserProbes';
+import {
+  acquireForegroundTransferLease,
+  isQuotaExceededError,
+  getSafeIndexedDb as getSafeIdbFactory,
+} from './browserProbes';
 import { filterAndSliceKeys } from './storageKeyFilter';
 export { filterAndSliceKeys } from './storageKeyFilter';
 import { createStagedStorageTransaction } from './storageAdapter.interface';
@@ -408,7 +412,10 @@ export class IndexedDbStorageAdapter implements IStorageAdapter {
 
 interface OpfsWritableLike {
   write: (data: BufferSource | string) => Promise<void>;
+  /** Commits the staged swap over the stored value. Only after a fully successful write. */
   close: () => Promise<void>;
+  /** Discards the staged swap, keeping the stored value. The only safe end to a failed write. */
+  abort?: (reason?: unknown) => Promise<void>;
 }
 
 interface OpfsFileHandleLike {
@@ -556,11 +563,25 @@ export class OpfsStorageAdapter implements IStorageAdapter {
       const writable = await handle.createWritable();
       try {
         await writable.write(framed);
-      } finally {
         await writable.close();
+      } catch (err) {
+        // Abort, never close: close() commits the staged swap, so closing after a failed write
+        // would replace the last good value with a partial one. If this runtime has no abort(),
+        // leave the write unclosed rather than committing it.
+        if (typeof writable.abort === 'function') {
+          try {
+            await writable.abort();
+          } catch {
+            // Preserve the primary write error so quota recovery still runs.
+          }
+        }
+        throw err;
       }
     };
 
+    // Hold the foreground lease so hiding the tab flushes instead of releasing handles
+    // mid-save (the same protection the opfsStream write helpers take).
+    const releaseLease = acquireForegroundTransferLease();
     try {
       await writeOnce();
     } catch (err) {
@@ -576,6 +597,8 @@ export class OpfsStorageAdapter implements IStorageAdapter {
         return;
       }
       throw err;
+    } finally {
+      releaseLease();
     }
   }
 

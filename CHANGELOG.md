@@ -5,7 +5,65 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] - 2026-12-24
+
 - Backup: a portable vault whose `schemaVersion` is newer than this build no longer restores silently. The read path refuses it with a clear sentence, and refuses a file that names no version or a version below 1. `PORTABLE_VAULT_SUPPORTED_SCHEMA_VERSION` says the highest version this build reads. A restore that used to succeed without a word now stops before it writes anything.
+
+- Storage fails closed. OPFS `createWritable` error paths now `abort()` instead of
+  `close()`-committing a partial file (stream writers, chunk writer, `OpfsStorageAdapter`,
+  lifecycle release); the `keepPrevious` safety copy is honored on both lanes with restore
+  on failure and `.previous` read-back helpers. The cross-tab lock never falls back to
+  running unlocked: timeout (now 30s), tab-hide abort, and lock-request errors reject with
+  a typed `CrossTabLockError` (unlocked fallback is explicit opt-in only). Follower-tab
+  writes reject with `FollowerReadOnlyError` instead of resolving success while dropping
+  data, and a delegate without `batch()` rejects with `StorageBatchUnsupportedError`.
+- Security: the print-stage sanitiser now entity-decodes attribute values before judging URL
+  schemes, so `href="&#106;avascript:…"` is stripped like `javascript:`; `<link>` elements,
+  `@import` rules (including CSS-escaped spellings), and script-URL CSS are removed, while
+  legitimate print markup, https/relative/fragment links, and raster `data:image/` photos are
+  kept. `buildPrintableHtmlDocument` sanitises `bodyHtml` and `customCss` instead of inserting
+  them verbatim.
+- Security: portable vaults now carry `checksumVersion: 2`, a SHA-256 seal over the whole
+  envelope — app tag, schema version, creation date, and the bundle with its epoch/format
+  version — so labels cannot be relabelled without breaking verification. Compatibility:
+  pre-seal vaults still parse, flagged `legacyChecksum: true` (their labels are unverified),
+  but restoring one requires the explicit `allowLegacyChecksum` opt-in. `restorePortableVault`
+  again forwards the epoch/format downgrade guards (`currentEpoch`/`currentFormatVersion`,
+  fail-closed when a vault cannot prove its epoch; `allowDowngrade` is the explicit rollback
+  choice), and `exportPortableVault` accepts `epoch`/`formatVersion` to seal into the vault.
+  The vault is checksummed, not encrypted, and is now described that way.
+- Security: passphrase-encrypted envelopes bind their header (format, payload kind, original
+  file name, creation date, cipher/kdf/iterations/salt/iv) into the AES-GCM tag as additional
+  data (`aadVersion: 1`), so relabelling or ciphertext transplant fails decryption, and the
+  shape guard type-checks `payloadKind`/`createdAtIso`. Compatibility: pre-AAD envelopes
+  decrypt only with the explicit `allowLegacyEnvelopeWithoutAad` opt-in (with an
+  `onUnauthenticatedHeader` warning callback); `hasAuthenticatedGenericEnvelopeHeader` lets a
+  caller warn before asking for a passphrase.
+- Sync merge ordering is now one total order for mixed-record batches:
+  `compareSameEntityGenericSyncOperations` compares (record_rev, timestamp, logical_counter,
+  device_id, op_id, entity, field, value) for every pair, instead of comparing revision only
+  within a record and timestamps across records, which cycled and made merge outcomes depend
+  on arrival order. Same-record semantics are unchanged (higher revision still beats a later
+  clock; rev-bearing beats rev-less); cross-record relative order changes where revision and
+  timestamp disagreed, which is exactly the convergence fix. `compareGenericSyncOperations`
+  keeps timestamp-first order and gains the same deterministic tiebreaks, so distinct
+  operations no longer compare equal. Consumers sorting a multi-record batch for
+  last-writer-wins should use the former; no signature changed.
+- CSV truncation is never silent. Import: `parseDelimitedTable`, `parseCsvTable`, and
+  `parseAndValidateCsv`/`runCsvImport` results gain `warnings`, `truncations`,
+  `truncatedCellCount`, `truncatedHeaderCount`, `refusedOverflowRowCount`, and
+  `droppedOverflowCellCount` (plus `blankRowCount` where it was missing); cells over 20,000
+  characters and headers over 200 are still cut at those caps, now counted and warned about,
+  and `parseDelimitedTable` accepts `maxCellLength`/`maxHeaderLength` to raise them. The
+  feature CSV reader now refuses overflow rows like the engine default instead of silently
+  dropping the extra cells and importing the shifted row; refused rows appear in `warnings`
+  and `issues`, count in `totalRows`/`skippedRowCount`, and an import whose every data row
+  was refused is no longer `ok`. Export: `CsvExportOutput` gains `warnings`, `truncations`,
+  `truncatedCellCount`, and `truncatedHeaderCount` for cells/headers cut at the
+  32,000-character cap, and `escapeCsvCellWithLimitReport` / `escapeCsvCellWithReport`
+  report a single cell's cut. All additions are backward-compatible for destructuring
+  callers; exact-shape result comparisons will see the new fields.
+
 - Package: the `./engine/*` subpath export now names `.ts` files, so TypeScript resolves the deep imports the skills recipe shows. Before this, `tsc` reported TS2307 on them and only `tsx` could load them.
 - Encoding: `toBase64Url` uses the pure `bytesToBase64Pure` helper, so the OAuth PKCE path no longer needs the DOM `btoa` global.
 - Docs: `skills/add-offline-sqlite-screen/SKILL.md` now shows the engine's real storage API (`IndexedDbStorageAdapter` with its options object and `initialize()`), says the route step needs an app that already has a router and shows the smallest route entry, and no longer names an app-side opener, a router helper or a bundling step the engine does not have.

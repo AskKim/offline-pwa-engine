@@ -62,6 +62,7 @@ const MB = 1024 * 1024;
 afterEach(() => {
   setOpfsRootResolverForTest(null);
   resetOpfsProbesForTests();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -71,6 +72,7 @@ afterEach(() => {
 interface FakeFile {
   parts: BlobPart[];
   closes: number;
+  aborts: number;
 }
 
 const makeFakeRoot = () => {
@@ -78,21 +80,30 @@ const makeFakeRoot = () => {
   const dirs = new Map<string, OpfsDirectoryHandle>();
 
   const fileHandle = (name: string): OpfsFileHandle => {
-    const record = files.get(name) ?? { parts: [], closes: 0 };
+    const record = files.get(name) ?? { parts: [], closes: 0, aborts: 0 };
     files.set(name, record);
     return {
       kind: 'file',
       name,
       getFile: async () => new Blob(record.parts),
-      createWritable: async () => ({
-        write: async (chunk) => {
-          record.parts.push(chunk as BlobPart);
-        },
-        flush: async () => undefined,
-        close: async () => {
-          record.closes += 1;
-        },
-      }),
+      // Spec semantics: staged swap, close() commits, abort() discards.
+      createWritable: async () => {
+        const staged: BlobPart[] = [];
+        return {
+          write: async (chunk) => {
+            staged.push(chunk as BlobPart);
+          },
+          flush: async () => undefined,
+          close: async () => {
+            record.closes += 1;
+            record.parts = staged;
+          },
+          abort: async () => {
+            record.aborts += 1;
+            staged.length = 0;
+          },
+        };
+      },
     };
   };
 
@@ -541,6 +552,11 @@ describe('Engine archiveAndCsvUtils table parsing', () => {
       rows: [],
       warnings: [],
       blankRowCount: 0,
+      truncations: [],
+      truncatedCellCount: 0,
+      truncatedHeaderCount: 0,
+      refusedOverflowRowCount: 0,
+      droppedOverflowCellCount: 0,
     });
   });
 
@@ -550,12 +566,22 @@ describe('Engine archiveAndCsvUtils table parsing', () => {
       rows: [],
       warnings: [],
       blankRowCount: 0,
+      truncations: [],
+      truncatedCellCount: 0,
+      truncatedHeaderCount: 0,
+      refusedOverflowRowCount: 0,
+      droppedOverflowCellCount: 0,
     });
     expect(parseDelimitedTable(',,')).toEqual({
       headers: [],
       rows: [],
       warnings: [],
       blankRowCount: 0,
+      truncations: [],
+      truncatedCellCount: 0,
+      truncatedHeaderCount: 0,
+      refusedOverflowRowCount: 0,
+      droppedOverflowCellCount: 0,
     });
   });
 });
@@ -822,13 +848,19 @@ const stubLocks = (request: LockRequest) => {
 
 describe('Engine crossTabSync lock paths', () => {
   it('runs the task when the browser has no Web Locks', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.stubGlobal('navigator', {});
     await expect(withCrossTabLock('no-locks', async () => 'plain')).resolves.toBe('plain');
   });
 
   it('runs the task inside the lock callback', async () => {
-    stubLocks(async (_name, _options, callback) => callback());
+    const seen: Array<{ mode?: string }> = [];
+    stubLocks(async (_name, options, callback) => {
+      seen.push(options);
+      return callback();
+    });
     await expect(withCrossTabLock('inside', async () => 'locked')).resolves.toBe('locked');
+    expect(seen[0]?.mode).toBe('exclusive');
   });
 
   it('retries without a signal when the signal request rejects with a TypeError', async () => {
@@ -849,22 +881,32 @@ describe('Engine crossTabSync lock paths', () => {
     await expect(withCrossTabLock('sync-retry', async () => 'sync-retried')).resolves.toBe('sync-retried');
   });
 
-  it('falls back to the task when the lock request throws before the callback', async () => {
+  it('fails closed when the lock request throws before the callback', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     stubLocks((() => {
       throw new Error('sync lock failure');
     }) as LockRequest);
+    const task = vi.fn(async () => 'sync-fallback');
 
-    await expect(withCrossTabLock('sync-denied', async () => 'sync-fallback')).resolves.toBe(
-      'sync-fallback'
-    );
+    await expect(withCrossTabLock('sync-denied', task)).rejects.toMatchObject({
+      name: 'CrossTabLockError',
+      reason: 'request-failed',
+    });
+    expect(task).not.toHaveBeenCalled();
   });
 
-  it('falls back to the task when the lock request rejects before the callback', async () => {
+  it('fails closed when the lock request rejects before the callback', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     stubLocks(async () => {
       throw new Error('lock denied');
     });
+    const task = vi.fn(async () => 'fallback');
 
-    await expect(withCrossTabLock('denied', async () => 'fallback')).resolves.toBe('fallback');
+    await expect(withCrossTabLock('denied', task)).rejects.toMatchObject({
+      name: 'CrossTabLockError',
+      reason: 'request-failed',
+    });
+    expect(task).not.toHaveBeenCalled();
   });
 
   it('rejects when the task itself rejects inside the lock', async () => {
@@ -877,26 +919,40 @@ describe('Engine crossTabSync lock paths', () => {
     ).rejects.toThrow('task failed');
   });
 
-  it('runs the task when the lock never answers before the timeout', async () => {
+  it('fails closed when the lock never answers before the timeout', async () => {
     vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     stubLocks(() => new Promise(() => undefined));
+    const task = vi.fn(async () => 'timed-out');
 
-    const pending = withCrossTabLock('timeout-lock', async () => 'timed-out', { timeoutMs: 50 });
+    const pending = withCrossTabLock('timeout-lock', task, { timeoutMs: 50 });
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: 'CrossTabLockError',
+      reason: 'timeout',
+    });
     await vi.advanceTimersByTimeAsync(60);
 
-    await expect(pending).resolves.toBe('timed-out');
+    await assertion;
+    expect(task).not.toHaveBeenCalled();
   });
 
-  it('runs the task after a pending-lock abort and its grace timer', async () => {
+  it('fails closed after a pending-lock abort (tab hidden)', async () => {
     vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     stubLocks(() => new Promise(() => undefined));
+    const task = vi.fn(async () => 'aborted');
 
-    const pending = withCrossTabLock('abort-lock', async () => 'aborted', { timeoutMs: 10_000 });
+    const pending = withCrossTabLock('abort-lock', task, { timeoutMs: 10_000 });
+    const assertion = expect(pending).rejects.toMatchObject({
+      name: 'CrossTabLockError',
+      reason: 'aborted',
+    });
     await vi.advanceTimersByTimeAsync(1);
     expect(abortPendingWebLocks()).toBe(1);
     await vi.advanceTimersByTimeAsync(40);
 
-    await expect(pending).resolves.toBe('aborted');
+    await assertion;
+    expect(task).not.toHaveBeenCalled();
   });
 
   it('queues two tasks on one lock name in order', async () => {

@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * PART 1 — FOR HUMANS: Pins the three OPFS write paths: clean close, failed close, quota purge and retry.
+ * PART 1 — FOR HUMANS: Pins the three OPFS write paths: clean close commits, failure aborts, quota purge and retry.
  * PART 2 — FOR AI / DEVELOPERS:
  *
  * Fake-handle tests for the shared OPFS close guard and quota-retry helpers in `opfsStream.ts`.
@@ -38,6 +38,7 @@ const makeFakeOpfs = () => {
   const writeFailures: unknown[] = [];
   const closeFailures: unknown[] = [];
   const closesByName = new Map<string, number>();
+  const abortsByName = new Map<string, number>();
   const dirFiles = new Map<string, Map<string, FakeRecord>>();
   let tmpListCalls = 0;
 
@@ -53,17 +54,26 @@ const makeFakeOpfs = () => {
         kind: 'file',
         name: fileName,
         getFile: async () => new Blob(record.parts),
-        createWritable: async () => ({
-          write: async (chunk) => {
-            if (writeFailures.length > 0) throw writeFailures.shift();
-            record.parts.push(chunk as BlobPart);
-          },
-          flush: async () => undefined,
-          close: async () => {
-            closesByName.set(fileName, (closesByName.get(fileName) ?? 0) + 1);
-            if (closeFailures.length > 0) throw closeFailures.shift();
-          },
-        }),
+        // Spec semantics: staged swap, close() commits, abort() discards.
+        createWritable: async () => {
+          const staged: BlobPart[] = [];
+          return {
+            write: async (chunk) => {
+              if (writeFailures.length > 0) throw writeFailures.shift();
+              staged.push(chunk as BlobPart);
+            },
+            flush: async () => undefined,
+            close: async () => {
+              closesByName.set(fileName, (closesByName.get(fileName) ?? 0) + 1);
+              if (closeFailures.length > 0) throw closeFailures.shift();
+              record.parts = staged;
+            },
+            abort: async () => {
+              abortsByName.set(fileName, (abortsByName.get(fileName) ?? 0) + 1);
+              staged.length = 0;
+            },
+          };
+        },
       };
     };
 
@@ -114,6 +124,7 @@ const makeFakeOpfs = () => {
     }
   };
   const totalCloses = (): number => [...closesByName.values()].reduce((total, n) => total + n, 0);
+  const totalAborts = (): number => [...abortsByName.values()].reduce((total, n) => total + n, 0);
 
   return {
     root,
@@ -121,6 +132,7 @@ const makeFakeOpfs = () => {
     closeFailures,
     seedTmp,
     totalCloses,
+    totalAborts,
     tmpListCalls: () => tmpListCalls,
   };
 };
@@ -223,7 +235,7 @@ describe('OPFS write helper contract', () => {
     }
   });
 
-  it('closes the handle and rethrows the primary error when a body fails', async () => {
+  it('aborts the handle and rethrows the primary error when a body fails', async () => {
     for (const writer of WRITERS) {
       const fake = makeFakeOpfs();
       install(fake);
@@ -234,7 +246,10 @@ describe('OPFS write helper contract', () => {
       const dir = await fake.root.getDirectoryHandle('files', { create: true });
 
       await expect(writer.runFail(dir), writer.name).rejects.toThrow('primary write failed');
-      expect(fake.totalCloses(), writer.name).toBe(1);
+      // Abort, never close: a close would commit the partial swap over the last good file, and
+      // the queued close failure is never even reached.
+      expect(fake.totalCloses(), writer.name).toBe(0);
+      expect(fake.totalAborts(), writer.name).toBe(1);
       expect(events.some((entry) => entry.includes('Corrective action')), writer.name).toBe(false);
     }
   });
@@ -252,7 +267,9 @@ describe('OPFS write helper contract', () => {
       const fileName = await writer.runQuota(dir);
 
       expect(fake.tmpListCalls(), writer.name).toBe(1);
-      expect(fake.totalCloses(), writer.name).toBe(2);
+      // First attempt aborted (discarded), retry closed (committed).
+      expect(fake.totalAborts(), writer.name).toBe(1);
+      expect(fake.totalCloses(), writer.name).toBe(1);
       expect(events, writer.name).toEqual([writer.quotaMessage(fileName)]);
     }
   });
@@ -270,7 +287,8 @@ describe('OPFS write helper contract', () => {
       await expect(writer.runQuota(dir), writer.name).rejects.toThrow('quota full');
 
       expect(fake.tmpListCalls(), writer.name).toBe(1);
-      expect(fake.totalCloses(), writer.name).toBe(2);
+      expect(fake.totalAborts(), writer.name).toBe(2);
+      expect(fake.totalCloses(), writer.name).toBe(0);
       expect(events.filter((entry) => entry.includes('Corrective action')), writer.name).toHaveLength(1);
     }
   });

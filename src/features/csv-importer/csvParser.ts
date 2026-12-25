@@ -13,7 +13,10 @@ import {
   normalizeColumnKey,
   normalizeFlexibleDateIso,
   parseDelimitedTable,
+  type DelimitedTableTruncation,
 } from '@engine/codecs/archiveAndCsvUtils';
+
+export type { DelimitedTableTruncation };
 
 export { normalizeColumnKey as normalizeHeaderKey };
 
@@ -24,6 +27,23 @@ const DEFAULT_MAX_CSV_ROWS = 200_000;
 export interface ParsedCsvTable {
   headers: string[];
   rows: Array<Record<string, string>>;
+  /**
+   * Everything the reader refused or cut, in plain words and by line number. Empty means the
+   * whole file was read whole; a preview built on this result must show these warnings.
+   */
+  warnings: string[];
+  /** Body rows that held no value at all. */
+  blankRowCount: number;
+  /** Per-truncation detail (capped list; the counts below stay exact). */
+  truncations: DelimitedTableTruncation[];
+  /** Body cells cut at the 20,000-character import cap. */
+  truncatedCellCount: number;
+  /** Headers cut at the 200-character import cap. */
+  truncatedHeaderCount: number;
+  /** Rows refused whole for holding more cells than the header. */
+  refusedOverflowRowCount: number;
+  /** Cells not imported from refused overflow rows. */
+  droppedOverflowCellCount: number;
 }
 
 export function isSafeHeaderKey(key: string): boolean {
@@ -47,7 +67,7 @@ export function parseCsvTable(
 ): ParsedCsvTable {
   const maxBytes = limits.maxBytes ?? DEFAULT_MAX_CSV_BYTES;
   const maxRows = limits.maxRows ?? DEFAULT_MAX_CSV_ROWS;
-  const { headers, rows } = parseDelimitedTable(input, {
+  const table = parseDelimitedTable(input, {
     maxBytes,
     maxRows,
     payloadByteLimitMessage: (limit) => `CSV payload exceeds maximum byte limit (${limit})`,
@@ -56,12 +76,27 @@ export function parseCsvTable(
     eofQuoteMessage: (rowNumber) =>
       `CSV ends inside a quoted field opened on row ${rowNumber}: add the closing quote or remove it.`,
     skipPreamble: false,
-    overflowRowPolicy: 'truncate',
-    headerCleaner: (cell) => cell.replace(/[\r\n\t\u0000-\u001f]+/g, ' ').trim().slice(0, 200),
+    // Refuse, like the engine default: keeping the row and dropping the extra cells used to
+    // import a shifted record and throw the warning away. The refused row is now counted and
+    // named in `warnings` so the keeper can fix the file and re-import.
+    overflowRowPolicy: 'refuse',
+    // No cap in the cleaners: the parser enforces the 200/20,000 caps after cleaning and
+    // reports every cut, instead of the cleaner slicing silently.
+    headerCleaner: (cell) => cell.replace(/[\r\n\t\u0000-\u001f]+/g, ' ').trim(),
     cellCleaner: (value) => value.replace(/\u0000/g, '').trim(),
     textLimitCheck: 'normalized',
   });
-  return { headers, rows };
+  return {
+    headers: table.headers,
+    rows: table.rows,
+    warnings: table.warnings,
+    blankRowCount: table.blankRowCount,
+    truncations: table.truncations,
+    truncatedCellCount: table.truncatedCellCount,
+    truncatedHeaderCount: table.truncatedHeaderCount,
+    refusedOverflowRowCount: table.refusedOverflowRowCount,
+    droppedOverflowCellCount: table.droppedOverflowCellCount,
+  };
 }
 
 /**

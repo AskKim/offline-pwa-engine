@@ -346,17 +346,69 @@ export function extractVirtualEntries(
   return entries;
 }
 
+/**
+ * One place the reader kept less than the file held. Truncation is a safety cap, never a silent
+ * edit: every cut is counted in `ParsedDelimitedTable`, named in `warnings`, and detailed here
+ * (the detail list itself is capped; the counts and warnings always carry the full totals).
+ */
+export interface DelimitedTableTruncation {
+  kind: 'cell' | 'header' | 'overflow-row';
+  /** 1-based line in the file where the truncated row or header starts. */
+  rowNumber: number;
+  /** 0-based column, for `cell` and `header` truncations. */
+  columnIndex?: number;
+  /** Final header name of the column, for `cell` truncations. */
+  header?: string;
+  /** Cleaned length before the cap, for `cell` and `header` truncations. */
+  originalLength?: number;
+  /** Length actually kept, for `cell` and `header` truncations. */
+  keptLength?: number;
+  /** The cap that was applied, for `cell` and `header` truncations. */
+  maxLength?: number;
+  /** Cells the row held, for `overflow-row` truncations. */
+  cellCount?: number;
+  /** Cells the header holds, for `overflow-row` truncations. */
+  headerCellCount?: number;
+  /**
+   * Cells from this row that were not imported: the extra cells under the `truncate` policy,
+   * or every cell of the row under `refuse`.
+   */
+  droppedCellCount?: number;
+}
+
+/** Detail entries kept in `truncations`; counts and warnings stay exact past this. */
+export const MAX_DELIMITED_TABLE_TRUNCATION_DETAILS = 100;
+
+/** Default per-cell character cap on import; a longer cell is cut and reported, never silently. */
+export const DEFAULT_DELIMITED_TABLE_MAX_CELL_LENGTH = 20_000;
+
+/** Default per-header character cap on import; a longer header is cut and reported. */
+export const DEFAULT_DELIMITED_TABLE_MAX_HEADER_LENGTH = 200;
+
 export interface ParsedDelimitedTable {
   headers: string[];
   rows: Array<Record<string, string>>;
   /**
-   * Rows the reader refused, in plain words and by line number. A row with more cells than the
-   * header is not imported: filling it by position would move every later value one column left
-   * and invent a parent from the shifted cells (IMP-624).
+   * Everything the reader refused or cut, in plain words and by line number. A row with more
+   * cells than the header is not imported under the default policy: filling it by position
+   * would move every later value one column left and invent a parent from the shifted cells
+   * (IMP-624). Cells and headers over their caps are kept truncated and named here. A caller
+   * that shows an import preview must show these warnings; an empty array means nothing was
+   * dropped or cut.
    */
   warnings: string[];
   /** Rows in the body that held no value at all (a bare `,,` line), so a caller can count them. */
   blankRowCount: number;
+  /** Per-truncation detail, capped at MAX_DELIMITED_TABLE_TRUNCATION_DETAILS entries. */
+  truncations: DelimitedTableTruncation[];
+  /** Body cells cut at `maxCellLength`. Exact even when `truncations` is capped. */
+  truncatedCellCount: number;
+  /** Headers cut at `maxHeaderLength`. Exact even when `truncations` is capped. */
+  truncatedHeaderCount: number;
+  /** Overflow rows refused whole under the `refuse` policy. */
+  refusedOverflowRowCount: number;
+  /** Cells not imported from overflow rows (extra cells, or whole refused rows). */
+  droppedOverflowCellCount: number;
 }
 
 /**
@@ -425,8 +477,22 @@ export interface ParseDelimitedTableOptions {
   eofQuoteMessage?: (rowNumber: number) => string;
   /** Hold a single-cell title and look for the header below it. Defaults to true. */
   skipPreamble?: boolean;
-  /** Refuse a row with extra cells, or keep the row and drop the extra cells. Defaults to refuse. */
+  /**
+   * Refuse a row with extra cells, or keep the row and drop the extra cells. Defaults to refuse.
+   * Either way the row is counted and warned about; `truncate` never drops silently.
+   */
   overflowRowPolicy?: 'refuse' | 'truncate';
+  /**
+   * Maximum characters kept per body cell, applied after `cellCleaner`. Defaults to
+   * DEFAULT_DELIMITED_TABLE_MAX_CELL_LENGTH (20,000). A longer cell is cut and reported in
+   * `truncations`/`warnings`; raise the cap explicitly to keep longer cells whole.
+   */
+  maxCellLength?: number;
+  /**
+   * Maximum characters kept per header, applied after `headerCleaner`. Defaults to
+   * DEFAULT_DELIMITED_TABLE_MAX_HEADER_LENGTH (200). A longer header is cut and reported.
+   */
+  maxHeaderLength?: number;
   /** Header-cell cleanup before the key guard and duplicate naming. */
   headerCleaner?: (cell: string) => string;
   /** Body-cell cleanup before trimming. */
@@ -442,6 +508,13 @@ function decodeDelimitedTableInput(input: string | Uint8Array): string {
     return bytesToUtf8String(input.subarray(3));
   }
   return stripBom(bytesToUtf8String(input));
+}
+
+/** A caller cap counts only when it is a usable length; anything else keeps the default guard. */
+function capOrDefault(cap: number | undefined, fallback: number): number {
+  if (cap === undefined) return fallback;
+  if (cap === Number.POSITIVE_INFINITY) return cap;
+  return Number.isFinite(cap) && cap >= 0 ? Math.floor(cap) : fallback;
 }
 
 /**
@@ -472,9 +545,18 @@ export function parseDelimitedTable(
       `Spreadsheet table ends inside a quoted field opened on row ${rowNumber}: add the closing quote or remove it.`);
   const skipPreamble = options.skipPreamble ?? true;
   const overflowRowPolicy = options.overflowRowPolicy ?? 'refuse';
-  const headerCleaner = options.headerCleaner ?? ((cell: string) => sanitizeSingleLineText(cell, 200));
+  const maxCellLength = capOrDefault(options.maxCellLength, DEFAULT_DELIMITED_TABLE_MAX_CELL_LENGTH);
+  const maxHeaderLength = capOrDefault(
+    options.maxHeaderLength,
+    DEFAULT_DELIMITED_TABLE_MAX_HEADER_LENGTH
+  );
+  // The default cleaners no longer cap: the caps below are enforced after cleaning, whichever
+  // cleaner ran, so a cut is always measured and reported instead of happening inside a helper.
+  const headerCleaner =
+    options.headerCleaner ?? ((cell: string) => sanitizeSingleLineText(cell, Number.POSITIVE_INFINITY));
   const cellCleaner =
-    options.cellCleaner ?? ((value: string) => sanitizePlainText(value, 20_000).trim());
+    options.cellCleaner ??
+    ((value: string) => sanitizePlainText(value, Number.POSITIVE_INFINITY).trim());
   const textLimitCheck = options.textLimitCheck ?? 'raw';
 
   let rawText: string;
@@ -494,9 +576,84 @@ export function parseDelimitedTable(
   ) {
     throw new Error(textByteLimitMessage(maxBytes));
   }
+  const rows: Array<Record<string, string>> = [];
   const warnings: string[] = [];
+  const truncations: DelimitedTableTruncation[] = [];
   let blankRowCount = 0;
-  if (!text) return { headers: [], rows: [], warnings, blankRowCount };
+  let truncatedCellCount = 0;
+  let truncatedHeaderCount = 0;
+  let refusedOverflowRowCount = 0;
+  let overflowRowCount = 0;
+  let droppedOverflowCellCount = 0;
+  let firstTruncatedCell: DelimitedTableTruncation | null = null;
+  let firstTruncatedHeader: DelimitedTableTruncation | null = null;
+
+  const recordTruncation = (detail: DelimitedTableTruncation) => {
+    if (truncations.length < MAX_DELIMITED_TABLE_TRUNCATION_DETAILS) truncations.push(detail);
+  };
+
+  /** Cuts `value` at `maxLength` without splitting a surrogate pair, reporting the cut. */
+  const capValue = (
+    value: string,
+    maxLength: number,
+    detail: Omit<DelimitedTableTruncation, 'originalLength' | 'keptLength' | 'maxLength'>
+  ): string => {
+    if (value.length <= maxLength) return value;
+    let kept = value.slice(0, maxLength);
+    const lastCode = kept.charCodeAt(kept.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) kept = kept.slice(0, -1);
+    const full: DelimitedTableTruncation = {
+      ...detail,
+      originalLength: value.length,
+      keptLength: kept.length,
+      maxLength,
+    };
+    recordTruncation(full);
+    if (detail.kind === 'cell') {
+      truncatedCellCount++;
+      if (!firstTruncatedCell) firstTruncatedCell = full;
+    } else if (detail.kind === 'header') {
+      truncatedHeaderCount++;
+      if (!firstTruncatedHeader) firstTruncatedHeader = full;
+    }
+    return kept;
+  };
+
+  const buildResult = (resultHeaders: string[]): ParsedDelimitedTable => {
+    // Cell/header cuts are summarised once with exact totals: one warning per cut cell would
+    // bury the keeper (and the result) when a whole column is over the cap.
+    if (truncatedCellCount > 0 && firstTruncatedCell) {
+      const first: DelimitedTableTruncation = firstTruncatedCell;
+      warnings.push(
+        `${truncatedCellCount} ${truncatedCellCount === 1 ? 'cell was' : 'cells were'} longer than the ${maxCellLength.toLocaleString('en-US')}-character import limit and ${truncatedCellCount === 1 ? 'was' : 'were'} cut short (first at row ${first.rowNumber}, column "${first.header ?? ''}", ${first.originalLength?.toLocaleString('en-US')} characters) — the full text was not imported`
+      );
+    }
+    if (truncatedHeaderCount > 0 && firstTruncatedHeader) {
+      const first: DelimitedTableTruncation = firstTruncatedHeader;
+      warnings.push(
+        `${truncatedHeaderCount} ${truncatedHeaderCount === 1 ? 'header was' : 'headers were'} longer than the ${maxHeaderLength.toLocaleString('en-US')}-character import limit and ${truncatedHeaderCount === 1 ? 'was' : 'were'} cut short (first at row ${first.rowNumber}, ${first.originalLength?.toLocaleString('en-US')} characters)`
+      );
+    }
+    const totalTruncations = truncatedCellCount + truncatedHeaderCount + overflowRowCount;
+    if (totalTruncations > truncations.length) {
+      warnings.push(
+        `only the first ${truncations.length} truncation details are listed; the counts cover all ${totalTruncations}`
+      );
+    }
+    return {
+      headers: resultHeaders,
+      rows,
+      warnings,
+      blankRowCount,
+      truncations,
+      truncatedCellCount,
+      truncatedHeaderCount,
+      refusedOverflowRowCount,
+      droppedOverflowCellCount,
+    };
+  };
+
+  if (!text) return buildResult([]);
 
   let forcedDelimiter: string | null = null;
   if (/^sep=.\n/i.test(text)) {
@@ -508,13 +665,19 @@ export function parseDelimitedTable(
 
   let headers: string[] | null = null;
   let preambleCandidate: string[] | null = null;
+  let preambleCandidateLine = 1;
   let preambleCheckCount = 0;
-  const rows: Array<Record<string, string>> = [];
 
-  const finalizeHeaders = (cells: string[]): string[] => {
+  const finalizeHeaders = (cells: string[], lineNumber: number): string[] => {
     const seenCounts = new Map<string, number>();
     return cells.map((h, idx) => {
-      const clean = headerCleaner(h) || `column_${idx + 1}`;
+      const cleaned = headerCleaner(h);
+      const capped = capValue(cleaned, maxHeaderLength, {
+        kind: 'header',
+        rowNumber: lineNumber,
+        columnIndex: idx,
+      });
+      const clean = capped || `column_${idx + 1}`;
       const base = isSafeRecordKey(clean) ? clean : `column_${idx + 1}`;
       const count = seenCounts.get(base) || 0;
       seenCounts.set(base, count + 1);
@@ -529,18 +692,47 @@ export function parseDelimitedTable(
     // Filling by position used to drop the overflow, so an unquoted comma moved every later value
     // one column left and invented a parent from the shifted cells (IMP-624). A row with more
     // cells than the header is refused by its line number, and the rows beside it still import.
-    if (overflowRowPolicy === 'refuse' && values.length > hdrs.length) {
+    if (values.length > hdrs.length) {
+      overflowRowCount++;
+      const extraCount = values.length - hdrs.length;
+      if (overflowRowPolicy === 'refuse') {
+        refusedOverflowRowCount++;
+        droppedOverflowCellCount += values.length;
+        recordTruncation({
+          kind: 'overflow-row',
+          rowNumber: lineNumber,
+          cellCount: values.length,
+          headerCellCount: hdrs.length,
+          droppedCellCount: values.length,
+        });
+        warnings.push(
+          `row ${lineNumber} has ${values.length} cells but the header has ${hdrs.length}, so the row was not imported — check for a comma that is not inside quotes`
+        );
+        return;
+      }
+      droppedOverflowCellCount += extraCount;
+      recordTruncation({
+        kind: 'overflow-row',
+        rowNumber: lineNumber,
+        cellCount: values.length,
+        headerCellCount: hdrs.length,
+        droppedCellCount: extraCount,
+      });
       warnings.push(
-        `row ${lineNumber} has ${values.length} cells but the header has ${hdrs.length}, so the row was not imported — check for a comma that is not inside quotes`
+        `row ${lineNumber} has ${values.length} cells but the header has ${hdrs.length}, so ${extraCount} extra ${extraCount === 1 ? 'cell was' : 'cells were'} dropped — check for a comma that is not inside quotes`
       );
-      return;
     }
     const obj: Record<string, string> = Object.create(null);
     let hasValue = false;
     for (let c = 0; c < hdrs.length; c++) {
       const key = hdrs[c];
       if (!isSafeRecordKey(key)) continue;
-      const val = cellCleaner(values[c] ?? '');
+      const val = capValue(cellCleaner(values[c] ?? ''), maxCellLength, {
+        kind: 'cell',
+        rowNumber: lineNumber,
+        columnIndex: c,
+        header: key,
+      });
       if (val !== '') hasValue = true;
       obj[key] = val;
     }
@@ -559,7 +751,7 @@ export function parseDelimitedTable(
 
     if (!headers) {
       if (!skipPreamble) {
-        headers = finalizeHeaders(rowCells);
+        headers = finalizeHeaders(rowCells, lineNumber);
         return;
       }
       const nonEmptyCount = rowCells.filter((c) => c.length > 0).length;
@@ -567,26 +759,28 @@ export function parseDelimitedTable(
       // to see if one of the next 3 rows is the actual multi-column header line.
       if (!preambleCandidate && nonEmptyCount === 1 && rowCells.length === 1 && preambleCheckCount < 3) {
         preambleCandidate = rowCells;
+        preambleCandidateLine = lineNumber;
         preambleCheckCount++;
         return;
       }
       if (preambleCandidate) {
         if (nonEmptyCount >= 2) {
-          headers = finalizeHeaders(rowCells);
+          headers = finalizeHeaders(rowCells, lineNumber);
           preambleCandidate = null;
           return;
         }
         if (preambleCheckCount < 3) {
           preambleCandidate = rowCells;
+          preambleCandidateLine = lineNumber;
           preambleCheckCount++;
           return;
         }
-        headers = finalizeHeaders(preambleCandidate);
+        headers = finalizeHeaders(preambleCandidate, preambleCandidateLine);
         preambleCandidate = null;
         pushRowObject(headers, rowCells, lineNumber);
         return;
       }
-      headers = finalizeHeaders(rowCells);
+      headers = finalizeHeaders(rowCells, lineNumber);
       return;
     }
 
@@ -650,12 +844,12 @@ export function parseDelimitedTable(
 
   if (!headers) {
     if (preambleCandidate) {
-      return { headers: finalizeHeaders(preambleCandidate), rows: [], warnings, blankRowCount };
+      return buildResult(finalizeHeaders(preambleCandidate, preambleCandidateLine));
     }
-    return { headers: [], rows: [], warnings, blankRowCount };
+    return buildResult([]);
   }
 
-  return { headers, rows, warnings, blankRowCount };
+  return buildResult(headers);
 }
 
 /**

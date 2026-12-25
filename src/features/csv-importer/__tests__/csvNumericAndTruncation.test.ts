@@ -55,15 +55,15 @@ describe('parseCsvTable: a quote left open at the end of the file fails', () => 
   });
 
   it('keeps a file that ends mid-row without an open quote importing', () => {
-    expect(parseCsvTable('name,id\nAlpha')).toEqual({ headers: ['name', 'id'], rows: [{ name: 'Alpha', id: '' }] });
+    expect(parseCsvTable('name,id\nAlpha')).toEqual({ headers: ['name', 'id'], rows: [{ name: 'Alpha', id: '' }], warnings: [], blankRowCount: 0, truncations: [], truncatedCellCount: 0, truncatedHeaderCount: 0, refusedOverflowRowCount: 0, droppedOverflowCellCount: 0 });
   });
 });
 
 describe('parseCsvTable: delimiter detection after W7 merge', () => {
   it('keeps comma, semicolon, tab and pipe detection on the shared engine helper', () => {
-    expect(parseCsvTable('name;tag\nMaple;1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }] });
-    expect(parseCsvTable('name\ttag\nMaple\t1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }] });
-    expect(parseCsvTable('name|tag\nMaple|1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }] });
+    expect(parseCsvTable('name;tag\nMaple;1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }], warnings: [], blankRowCount: 0, truncations: [], truncatedCellCount: 0, truncatedHeaderCount: 0, refusedOverflowRowCount: 0, droppedOverflowCellCount: 0 });
+    expect(parseCsvTable('name\ttag\nMaple\t1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }], warnings: [], blankRowCount: 0, truncations: [], truncatedCellCount: 0, truncatedHeaderCount: 0, refusedOverflowRowCount: 0, droppedOverflowCellCount: 0 });
+    expect(parseCsvTable('name|tag\nMaple|1')).toEqual({ headers: ['name', 'tag'], rows: [{ name: 'Maple', tag: '1' }], warnings: [], blankRowCount: 0, truncations: [], truncatedCellCount: 0, truncatedHeaderCount: 0, refusedOverflowRowCount: 0, droppedOverflowCellCount: 0 });
     expect(parseDelimitedTable('name;tag\nMaple;1')).toMatchObject({ headers: ['name', 'tag'] });
   });
 });
@@ -109,6 +109,13 @@ describe('R8 row 14: one shared delimited-table parser with both callers\' limit
     expect(parseCsvTable('name;tag\nMaple;1')).toEqual({
       headers: ['name', 'tag'],
       rows: [{ name: 'Maple', tag: '1' }],
+      warnings: [],
+      blankRowCount: 0,
+      truncations: [],
+      truncatedCellCount: 0,
+      truncatedHeaderCount: 0,
+      refusedOverflowRowCount: 0,
+      droppedOverflowCellCount: 0,
     });
     expect(() => parseCsvTable(new Uint8Array(20), { maxBytes: 4 })).toThrow(
       'CSV payload exceeds maximum byte limit (4)'
@@ -129,7 +136,13 @@ describe('R8 row 14: one shared delimited-table parser with both callers\' limit
       'Name',
       'Tags',
     ]);
-    expect(parseCsvTable('name,tag\nMaple,1,extra').rows).toEqual([{ name: 'Maple', tag: '1' }]);
+    // Deliberate change (audits #4 F3 / #5 F-2): the feature reader now refuses an overflow
+    // row like the engine default and surfaces the warning, instead of silently dropping the
+    // extra cell and importing the shifted row.
+    const overflow = parseCsvTable('name,tag\nMaple,1,extra');
+    expect(overflow.rows).toEqual([]);
+    expect(overflow.refusedOverflowRowCount).toBe(1);
+    expect(overflow.warnings).toHaveLength(1);
     expect(parseDelimitedTable('name,tag\nMaple,1,extra').warnings).toHaveLength(1);
   });
 });

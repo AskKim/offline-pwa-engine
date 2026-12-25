@@ -12,7 +12,12 @@
  */
 
 import { utf8StringToBytes } from '@engine/binaryEncoding';
-import { CSV_UTF8_BOM, escapeCsvCellWithLimit } from '@engine/codecs/textFormats';
+import {
+  CSV_UTF8_BOM,
+  escapeCsvCellWithLimit,
+  escapeCsvCellWithLimitReport,
+  type CsvCellEscapeReport,
+} from '@engine/codecs/textFormats';
 import { localDateIsoFromDate, slugifySegment } from '@engine/primitives';
 import { createFeatureModule } from '../featureModule.interface';
 import type { IFeatureModule } from '../featureModule.interface';
@@ -20,6 +25,7 @@ import type {
   CsvExportOptions,
   CsvExportOutput,
   CsvExportSchema,
+  CsvExportTruncation,
 } from './types';
 
 export { CSV_UTF8_BOM };
@@ -28,11 +34,21 @@ export { CSV_UTF8_BOM };
 const FEATURE_CSV_CELL_MAX_LENGTH = 32_000;
 
 /**
- * Escapes a single CSV cell (RFC-4180 + formula-injection protection) via the shared engine encoder.
+ * Escapes a single CSV cell (RFC-4180 + formula-injection protection) via the shared engine
+ * encoder, keeping at most 32,000 characters. String-only form: it cannot report a cut, so
+ * `exportRecordsToCsv` uses `escapeCsvCellWithReport` and surfaces every truncation.
  */
 export function escapeCsvCell(value: unknown): string {
   return escapeCsvCellWithLimit(value, FEATURE_CSV_CELL_MAX_LENGTH);
 }
+
+/** `escapeCsvCell` with the truncation report, at the same 32,000-character cap. */
+export function escapeCsvCellWithReport(value: unknown): CsvCellEscapeReport {
+  return escapeCsvCellWithLimitReport(value, FEATURE_CSV_CELL_MAX_LENGTH);
+}
+
+/** Detail entries kept in `CsvExportOutput.truncations`; counts and warnings stay exact. */
+const MAX_EXPORT_TRUNCATION_DETAILS = 100;
 
 /**
  * The device's local calendar day as `YYYY-MM-DD`: a keeper exporting at 8 PM gets today's date,
@@ -70,7 +86,9 @@ export function buildDatedCsvFilename(
  * @param records Readonly array of records to export
  * @param schema Column definitions, formatters, and line-ending configuration
  * @param options Export overrides (filename, date slug, subset segment)
- * @returns CsvExportOutput containing filename, csvText, binary bytes, and recordCount
+ * @returns CsvExportOutput containing filename, csvText, binary bytes, row/column counts, and
+ *   `warnings`/`truncations` naming every cell the 32,000-character cap cut. Check `warnings`
+ *   before handing the file over: non-empty means the export does not hold every value whole.
  */
 export function exportRecordsToCsv<TRecord>(
   records: readonly TRecord[],
@@ -80,10 +98,69 @@ export function exportRecordsToCsv<TRecord>(
   const lineEnding = schema.lineEnding ?? '\r\n';
   const includeBom = schema.includeBom !== false;
 
-  const headerLine = schema.columns.map((col) => escapeCsvCell(col.header)).join(',');
-  const dataLines = records.map((record) =>
-    schema.columns.map((col) => escapeCsvCell(col.format(record))).join(',')
+  const truncations: CsvExportTruncation[] = [];
+  let truncatedCellCount = 0;
+  let truncatedHeaderCount = 0;
+  let firstTruncatedCell: CsvExportTruncation | null = null;
+  let firstTruncatedHeader: CsvExportTruncation | null = null;
+
+  const escapeTracked = (
+    value: unknown,
+    kind: 'cell' | 'header',
+    rowNumber: number,
+    columnIndex: number
+  ): string => {
+    const report = escapeCsvCellWithReport(value);
+    if (report.truncated) {
+      const col = schema.columns[columnIndex];
+      const detail: CsvExportTruncation = {
+        kind,
+        rowNumber,
+        columnIndex,
+        columnKey: col.key,
+        header: col.header.slice(0, 200),
+        originalLength: report.originalLength,
+        keptLength: report.keptLength,
+        maxLength: report.maxLength,
+      };
+      if (truncations.length < MAX_EXPORT_TRUNCATION_DETAILS) truncations.push(detail);
+      if (kind === 'cell') {
+        truncatedCellCount++;
+        if (!firstTruncatedCell) firstTruncatedCell = detail;
+      } else {
+        truncatedHeaderCount++;
+        if (!firstTruncatedHeader) firstTruncatedHeader = detail;
+      }
+    }
+    return report.text;
+  };
+
+  const headerLine = schema.columns
+    .map((col, idx) => escapeTracked(col.header, 'header', 0, idx))
+    .join(',');
+  const dataLines = records.map((record, rowIdx) =>
+    schema.columns.map((col, idx) => escapeTracked(col.format(record), 'cell', rowIdx + 1, idx)).join(',')
   );
+
+  const warnings: string[] = [];
+  if (truncatedCellCount > 0 && firstTruncatedCell) {
+    const first: CsvExportTruncation = firstTruncatedCell;
+    warnings.push(
+      `${truncatedCellCount} ${truncatedCellCount === 1 ? 'cell was' : 'cells were'} longer than the ${FEATURE_CSV_CELL_MAX_LENGTH.toLocaleString('en-US')}-character export limit and ${truncatedCellCount === 1 ? 'was' : 'were'} cut short in this file (first at row ${first.rowNumber}, column "${first.header}", ${first.originalLength.toLocaleString('en-US')} characters) — the full text is still in the app, but not in this export`
+    );
+  }
+  if (truncatedHeaderCount > 0 && firstTruncatedHeader) {
+    const first: CsvExportTruncation = firstTruncatedHeader;
+    warnings.push(
+      `${truncatedHeaderCount} ${truncatedHeaderCount === 1 ? 'header was' : 'headers were'} longer than the ${FEATURE_CSV_CELL_MAX_LENGTH.toLocaleString('en-US')}-character export limit and ${truncatedHeaderCount === 1 ? 'was' : 'were'} cut short in this file (first: column "${first.columnKey}", ${first.originalLength.toLocaleString('en-US')} characters)`
+    );
+  }
+  const totalTruncations = truncatedCellCount + truncatedHeaderCount;
+  if (totalTruncations > truncations.length) {
+    warnings.push(
+      `only the first ${truncations.length} truncation details are listed; the counts cover all ${totalTruncations}`
+    );
+  }
 
   const body = [headerLine, ...dataLines].join(lineEnding);
   const csvText = includeBom ? `${CSV_UTF8_BOM}${body}` : body;
@@ -99,6 +176,10 @@ export function exportRecordsToCsv<TRecord>(
     bytes: utf8StringToBytes(csvText),
     rowCount: records.length,
     columnCount: schema.columns.length,
+    warnings,
+    truncations,
+    truncatedCellCount,
+    truncatedHeaderCount,
   };
 }
 

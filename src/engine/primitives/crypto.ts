@@ -213,6 +213,14 @@ export const MIN_GENERIC_PBKDF2_ITERATIONS = 10_000;
 
 export interface GenericEncryptedEnvelope {
   format: string;
+  /**
+   * 1 when the header fields below were bound into the AES-GCM tag as additional data, so
+   * relabelling `format`/`payloadKind`/`originalFileName`/`createdAtIso` (or transplanting the
+   * ciphertext under another header) fails decryption. Absent on envelopes written before the
+   * header was authenticated; those decrypt only on explicit opt-in
+   * (`allowLegacyEnvelopeWithoutAad`), never silently.
+   */
+  aadVersion?: 1;
   cipher: 'AES-256-GCM';
   kdf: 'PBKDF2-SHA256';
   iterations: number;
@@ -247,7 +255,53 @@ export function isGenericEncryptedEnvelope(
     typeof obj.ivBase64 === 'string' &&
     obj.ivBase64.length > 0 &&
     typeof obj.ciphertextBase64 === 'string' &&
-    obj.ciphertextBase64.length > 0
+    obj.ciphertextBase64.length > 0 &&
+    typeof obj.payloadKind === 'string' &&
+    obj.payloadKind.length > 0 &&
+    typeof obj.createdAtIso === 'string' &&
+    !Number.isNaN(Date.parse(obj.createdAtIso)) &&
+    (obj.originalFileName === undefined || typeof obj.originalFileName === 'string') &&
+    (obj.aadVersion === undefined || obj.aadVersion === 1)
+  );
+}
+
+/** True when the envelope header is authenticated by the AES-GCM tag (see `aadVersion`). */
+export function hasAuthenticatedGenericEnvelopeHeader(
+  envelope: GenericEncryptedEnvelope
+): boolean {
+  return envelope?.aadVersion === 1 && isGenericEncryptedEnvelope(envelope);
+}
+
+/**
+ * The exact header bytes bound as AES-GCM additional data. A JSON tuple in a fixed order, so
+ * key order in the file cannot change what was authenticated, and every label a keeper is
+ * shown — format, payload kind, original file name, creation date — is inside the tag.
+ */
+function genericEnvelopeHeaderAad(header: {
+  format: string;
+  cipher: string;
+  kdf: string;
+  iterations: number;
+  saltBase64: string;
+  ivBase64: string;
+  payloadKind: string;
+  originalFileName?: string;
+  createdAtIso: string;
+}): Uint8Array {
+  return utf8StringToBytes(
+    JSON.stringify([
+      'generic-encrypted-envelope-aad-v1',
+      header.format,
+      header.cipher,
+      header.kdf,
+      header.iterations,
+      header.saltBase64,
+      header.ivBase64,
+      header.payloadKind,
+      header.originalFileName ?? null,
+      header.createdAtIso,
+      1,
+    ])
   );
 }
 
@@ -397,6 +451,15 @@ export interface GenericPassphraseDecryptOptions {
   missingPassphraseMessage?: string;
   corruptedHeaderMessage?: string;
   invalidPassphraseMessage?: string;
+  /**
+   * Accept an envelope written before headers were authenticated (`aadVersion` absent). Its
+   * labels were never vouched for, so this is an explicit caller decision after warning the
+   * keeper — the default refuses, which also stops a stripped `aadVersion` from silently
+   * downgrading a new envelope.
+   */
+  allowLegacyEnvelopeWithoutAad?: boolean;
+  /** Called when a legacy envelope is accepted under `allowLegacyEnvelopeWithoutAad`. */
+  onUnauthenticatedHeader?: () => void;
 }
 
 export async function encryptBytesWithPassphraseGeneric(
@@ -405,6 +468,16 @@ export async function encryptBytesWithPassphraseGeneric(
   options: GenericPassphraseEncryptOptions
 ): Promise<GenericEncryptedEnvelope> {
   const subtle = getSubtleCryptoGeneric();
+  if (!options.payloadKind) {
+    throw new Error('Encrypted envelope needs a payload kind label.');
+  }
+  if (options.createdAtIso !== undefined && Number.isNaN(Date.parse(options.createdAtIso))) {
+    throw new Error('Encrypted envelope creation date is not a valid date.');
+  }
+  const requestedIterations = options.iterations ?? options.defaultIterations;
+  if (requestedIterations !== undefined && !Number.isFinite(requestedIterations)) {
+    throw new Error('Key-derivation iterations must be a finite number.');
+  }
   const baseIterations = options.defaultIterations ?? DEFAULT_GENERIC_PBKDF2_ITERATIONS;
   const iterations = Math.min(
     MAX_GENERIC_PBKDF2_ITERATIONS,
@@ -420,22 +493,30 @@ export async function encryptBytesWithPassphraseGeneric(
     options.minPassphraseLength
   );
 
-  const cipherBuffer = await subtle.encrypt(
-    { name: 'AES-GCM', iv: toExactArrayBuffer(iv) },
-    key,
-    toExactArrayBuffer(bytes)
-  );
-
-  return {
+  const header = {
     format: options.format || 'generic-encrypted-envelope-v1',
-    cipher: 'AES-256-GCM',
-    kdf: 'PBKDF2-SHA256',
+    cipher: 'AES-256-GCM' as const,
+    kdf: 'PBKDF2-SHA256' as const,
     iterations,
     saltBase64: bytesToBase64Pure(salt),
     ivBase64: bytesToBase64Pure(iv),
     payloadKind: options.payloadKind,
     originalFileName: options.originalFileName,
     createdAtIso: options.createdAtIso || new Date().toISOString(),
+  };
+  const cipherBuffer = await subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv: toExactArrayBuffer(iv),
+      additionalData: toExactArrayBuffer(genericEnvelopeHeaderAad(header)),
+    },
+    key,
+    toExactArrayBuffer(bytes)
+  );
+
+  return {
+    ...header,
+    aadVersion: 1 as const,
     ciphertextBase64: bytesToBase64Pure(new Uint8Array(cipherBuffer)),
   };
 }
@@ -476,6 +557,20 @@ export async function decryptBytesWithPassphraseGeneric(
     );
   }
   const subtle = getSubtleCryptoGeneric();
+  if (!isGenericEncryptedEnvelope(envelope)) {
+    throw new Error(
+      options?.corruptedHeaderMessage || 'Encrypted payload header is damaged or incomplete.'
+    );
+  }
+  const iterations = assertIterationCountWithinLimit(envelope.iterations, options);
+  const legacyWithoutAad = envelope.aadVersion === undefined;
+  if (legacyWithoutAad && !options?.allowLegacyEnvelopeWithoutAad) {
+    throw new Error(
+      'This encrypted file was written by an older version whose labels (format, kind, file ' +
+        'name, date) were not authenticated, so they cannot be trusted as shown. Refusing to ' +
+        'open it without explicit confirmation.'
+    );
+  }
   const salt = base64ToBytesPure(envelope.saltBase64);
   const iv = base64ToBytesPure(envelope.ivBase64);
   const ciphertext = base64ToBytesPure(envelope.ciphertextBase64);
@@ -489,17 +584,24 @@ export async function decryptBytesWithPassphraseGeneric(
   const key = await deriveAesGcmKeyGeneric(
     passphrase,
     salt,
-    assertIterationCountWithinLimit(envelope.iterations, options),
+    iterations,
     'decrypt',
     options?.minPassphraseLength
   );
 
   try {
     const plainBuffer = await subtle.decrypt(
-      { name: 'AES-GCM', iv: toExactArrayBuffer(iv) },
+      legacyWithoutAad
+        ? { name: 'AES-GCM', iv: toExactArrayBuffer(iv) }
+        : {
+            name: 'AES-GCM',
+            iv: toExactArrayBuffer(iv),
+            additionalData: toExactArrayBuffer(genericEnvelopeHeaderAad(envelope)),
+          },
       key,
       toExactArrayBuffer(ciphertext)
     );
+    if (legacyWithoutAad) options?.onUnauthenticatedHeader?.();
     return new Uint8Array(plainBuffer);
   } catch {
     throw new Error(

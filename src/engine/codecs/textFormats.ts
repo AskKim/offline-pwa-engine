@@ -21,7 +21,9 @@ export {
   DEFAULT_CSV_CELL_MAX_LENGTH,
   escapeCsvCell,
   escapeCsvCellWithLimit,
+  escapeCsvCellWithLimitReport,
 } from './csvCells';
+export type { CsvCellEscapeReport } from './csvCells';
 
 /** Escapes RFC 5545 text values (backslashes, newlines, semicolons, commas). */
 export function escapeIcsText(value: string): string {

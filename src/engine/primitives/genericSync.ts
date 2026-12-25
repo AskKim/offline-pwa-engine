@@ -83,44 +83,133 @@ export function createGenericOutboxOperation<TEntityType extends string = string
 }
 
 /**
- * Deterministic total ordering of operations across multiple offline devices.
+ * Deterministic ordering of operations across multiple offline devices, by wall-clock timestamp
+ * first. This is the plain chronological order; it deliberately ignores `record_rev`, so it must
+ * not be used to pick a merge winner when device clocks can skew — use
+ * `compareSameEntityGenericSyncOperations` for that, including on mixed-record batches.
+ *
+ * The key is one lexicographic tuple — (timestamp, logical_counter, device_id, op_id,
+ * record_rev, entity, field, value) — so the order is total: two operations compare equal only
+ * when every key matches, never merely because their ordering keys collide while their values
+ * differ (which would let arrival order decide). Malformed counters/revisions from a peer sort
+ * as older than any valid one instead of poisoning the comparison with NaN.
  */
 export function compareGenericSyncOperations<TEntityType extends string = string>(
   a: GenericSyncOperation<TEntityType>,
   b: GenericSyncOperation<TEntityType>
 ): number {
-  if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? -1 : 1;
-  if (a.logical_counter !== b.logical_counter) {
-    return a.logical_counter - b.logical_counter;
-  }
-  if (a.device_id !== b.device_id) return a.device_id < b.device_id ? -1 : 1;
-  if (a.op_id !== b.op_id) return a.op_id < b.op_id ? -1 : 1;
-  return 0;
+  return compareOperationKeys(a, b, false);
 }
 
 /**
- * Ordering for two operations targeting the exact same `(entity_type, entity_uuid)`.
- * Higher monotonic `record_rev` always wins even when device wall-clocks skew.
+ * Merge ordering: the deterministic total order a batch of operations is sorted by before
+ * last-writer-wins application. Safe — and intended — for batches mixing many records, despite
+ * the historical name.
+ *
+ * The key is one lexicographic tuple for every pair, whatever records they target:
+ * (record_rev, timestamp, logical_counter, device_id, op_id, entity, field, value).
+ * A higher monotonic `record_rev` therefore always wins over a later wall clock, for the same
+ * record and across records alike, and a revision-bearing operation outranks a rev-less one
+ * (revisions only exist on operations written after the record-revision feature, so a rev-less
+ * operation is older by construction).
+ *
+ * One key, not two: comparing revisions only within a record and timestamps across records is
+ * not a total order — it cycles (A rev 3 early > B rev 1 late by revision, B > C by timestamp,
+ * C > A by timestamp) — and a cycling comparator makes the merge outcome depend on arrival
+ * order, so two devices holding the same operations converge on different winners. Cross-record
+ * relative order carries no merge meaning of its own; what matters is that every device derives
+ * the same one. Sorting any permutation of the same operation set with this comparator yields
+ * the same sequence, so applying the batch is commutative and replaying it is idempotent.
  */
 export function compareSameEntityGenericSyncOperations<TEntityType extends string = string>(
   a: GenericSyncOperation<TEntityType>,
   b: GenericSyncOperation<TEntityType>
 ): number {
-  if (a.entity_type === b.entity_type && a.entity_uuid === b.entity_uuid) {
-    // One key, not two: a revision-bearing operation outranks a rev-less one (revisions only exist
-    // on operations written after the record-revision feature, so a rev-less operation is older by
-    // construction), and equal revisions fall through to the timestamp/counter/device order. Mixing
-    // "compare revisions when both carry one" with "compare timestamps otherwise" is not a total
-    // order — it cycles — and a cycling comparator makes the merge outcome depend on arrival order.
-    const revA = revisionKey(a.record_rev);
-    const revB = revisionKey(b.record_rev);
-    if (revA !== revB) return revA < revB ? -1 : 1;
+  return compareOperationKeys(a, b, true);
+}
+
+function compareOperationKeys<TEntityType extends string>(
+  a: GenericSyncOperation<TEntityType>,
+  b: GenericSyncOperation<TEntityType>,
+  revisionFirst: boolean
+): number {
+  if (revisionFirst) {
+    const byRevision = compareNumbers(revisionKey(a.record_rev), revisionKey(b.record_rev));
+    if (byRevision !== 0) return byRevision;
   }
-  return compareGenericSyncOperations(a, b);
+  const byTimestamp = compareStrings(String(a.timestamp ?? ''), String(b.timestamp ?? ''));
+  if (byTimestamp !== 0) return byTimestamp;
+  const byCounter = compareNumbers(counterKey(a.logical_counter), counterKey(b.logical_counter));
+  if (byCounter !== 0) return byCounter;
+  const byDevice = compareStrings(String(a.device_id ?? ''), String(b.device_id ?? ''));
+  if (byDevice !== 0) return byDevice;
+  const byOpId = compareStrings(String(a.op_id ?? ''), String(b.op_id ?? ''));
+  if (byOpId !== 0) return byOpId;
+  if (!revisionFirst) {
+    const byRevision = compareNumbers(revisionKey(a.record_rev), revisionKey(b.record_rev));
+    if (byRevision !== 0) return byRevision;
+  }
+  // Final tiebreaks: identical ordering keys must not leave the winner to arrival order. A
+  // replayed-but-edited operation (same op_id, different value) is ordered by its content, the
+  // same way on every device.
+  const byEntityType = compareStrings(String(a.entity_type ?? ''), String(b.entity_type ?? ''));
+  if (byEntityType !== 0) return byEntityType;
+  const byEntityUuid = compareStrings(String(a.entity_uuid ?? ''), String(b.entity_uuid ?? ''));
+  if (byEntityUuid !== 0) return byEntityUuid;
+  const byField = compareStrings(String(a.field_name ?? ''), String(b.field_name ?? ''));
+  if (byField !== 0) return byField;
+  return compareStrings(stableValueKey(a.new_value), stableValueKey(b.new_value));
+}
+
+function compareStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareNumbers(a: number, b: number): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function revisionKey(rev: unknown): number {
   return typeof rev === 'number' && Number.isFinite(rev) ? rev : Number.NEGATIVE_INFINITY;
+}
+
+function counterKey(counter: unknown): number {
+  return typeof counter === 'number' && Number.isFinite(counter)
+    ? counter
+    : Number.NEGATIVE_INFINITY;
+}
+
+/**
+ * Deterministic, type-tagged serialization of an operation value for the final tiebreak.
+ * Object keys are sorted by code unit (never locale), so the key is identical on every device.
+ */
+function stableValueKey(value: unknown): string {
+  return stableValueKeyInner(value, new Set());
+}
+
+function stableValueKeyInner(value: unknown, seen: Set<object>): string {
+  if (value === undefined) return 'undefined';
+  if (value === null) return 'null';
+  if (typeof value === 'number') return `number:${Object.is(value, -0) ? '-0' : String(value)}`;
+  if (typeof value === 'string') return `string:${JSON.stringify(value)}`;
+  if (typeof value === 'boolean') return `boolean:${String(value)}`;
+  if (typeof value === 'bigint') return `bigint:${String(value)}`;
+  if (typeof value !== 'object') return `${typeof value}:${String(value)}`;
+  if (value instanceof Date) return `date:${String(value.getTime())}`;
+  if (seen.has(value)) return 'circular';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `array:[${value.map((item) => stableValueKeyInner(item, seen)).join(',')}]`;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort(compareStrings);
+    return `object:{${keys
+      .map((key) => `${JSON.stringify(key)}:${stableValueKeyInner(record[key], seen)}`)
+      .join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 /**

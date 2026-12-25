@@ -8,8 +8,10 @@
  * Content-Agnostic Worker-Safe OPFS Scratchpad & Chunk Streamer
  * (`@engine/storage/opfsStream.ts`).
  *
- * Pure OPFS directory/handle lifecycle, `try/finally` close guards, Safari 15.2-16.3
- * sync/promise compatibility, and QuotaExceededError `/tmp` purge-and-retry recovery.
+ * Pure OPFS directory/handle lifecycle, abort-on-error write guards (a failed `createWritable`
+ * swap is discarded with `abort()`, never committed with `close()`), Safari 15.2-16.3
+ * sync/promise compatibility, `.previous` safety copies for the in-place sync lane, and
+ * QuotaExceededError `/tmp` purge-and-retry recovery.
  */
 
 import { randomHexToken } from '../primitives/randomToken';
@@ -28,9 +30,25 @@ export type OpfsNamespace = 'tmp' | 'backups' | 'cold' | 'db';
 
 export interface OpfsWritableStream {
   write(data: string | Uint8Array | ArrayBuffer | Blob): Promise<void>;
+  /** Commits the staged swap file over the original. Only call after a fully successful write. */
   close(): void | Promise<void>;
+  /**
+   * Discards the staged swap file, leaving the original untouched. This is the only safe way to
+   * end a failed write: `close()` would commit the partial content over the last good file.
+   * Optional in the type for older/restricted runtimes; when it is missing the engine refuses to
+   * close a failed write at all rather than committing it.
+   */
+  abort?: (reason?: unknown) => void | Promise<void>;
   flush?: () => void | Promise<void>;
   truncate?: (size: number) => void | Promise<void>;
+}
+
+/** A write was discarded (aborted/released) before it could commit; the last good file stands. */
+export class OpfsWriteAbortedError extends Error {
+  constructor(message = 'OPFS write was aborted before it could commit; the previous file was kept.') {
+    super(message);
+    this.name = 'OpfsWriteAbortedError';
+  }
 }
 
 export interface OpfsSyncAccessHandle {
@@ -79,7 +97,9 @@ const TEMP_WRITE_CHUNK_BYTES = 256 * 1024;
 const TEMP_TEXT_SLICE_CHARS = 128 * 1024;
 
 const activeTempFiles = new Set<string>();
-const activeOpfsHandles = new Set<OpfsCloseableHandle>();
+/** Which lane a tracked handle writes on; decides whether release aborts or closes it. */
+export type OpfsHandleKind = 'writable' | 'sync' | 'unknown';
+const activeOpfsHandles = new Map<OpfsCloseableHandle, OpfsHandleKind>();
 const closedOpfsHandles = new WeakSet<object>();
 let blockedStorageManagers = new WeakSet<object>();
 let testRootResolver: (() => Promise<OpfsDirectoryHandle | null>) | null = null;
@@ -204,6 +224,46 @@ export async function safeAwaitOpfsClose(handle: OpfsCloseableHandle | null | un
   }
 }
 
+/**
+ * Ends a handle without committing a partial write. A `createWritable` stream is aborted, which
+ * discards its swap file and keeps the original. A sync access handle has no swap to discard —
+ * its writes already landed in place — so it is closed; undoing those writes needs the
+ * `.previous` safety copy (see `keepPrevious`). A writable with no `abort()` is deliberately
+ * NOT closed: closing would commit the partial swap over the last good file.
+ */
+export async function safeAwaitOpfsAbort(
+  handle: OpfsCloseableHandle | null | undefined,
+  options?: { force?: boolean }
+): Promise<void> {
+  if (!handle) return;
+  activeOpfsHandles.delete(handle);
+  const alreadySettled = typeof handle === 'object' && closedOpfsHandles.has(handle);
+  if (alreadySettled && !options?.force) {
+    return;
+  }
+  if (typeof handle === 'object') {
+    closedOpfsHandles.add(handle);
+  }
+  const abortFn = (handle as OpfsWritableStream).abort;
+  if (typeof abortFn === 'function') {
+    await Promise.resolve(abortFn.call(handle));
+    return;
+  }
+  const syncLike = typeof (handle as OpfsSyncAccessHandle).getSize === 'function';
+  if (syncLike) {
+    if (typeof handle.close === 'function') {
+      await Promise.resolve(handle.close());
+    }
+    return;
+  }
+  emitOpfsLog({
+    level: 'warn',
+    category: 'storage',
+    message:
+      'OPFS writable has no abort(); leaving the failed write unclosed rather than committing its partial swap over the last good file',
+  });
+}
+
 export async function safeAwaitOpfsFlush(
   handle: { flush?: () => void | Promise<void> } | null | undefined
 ): Promise<void> {
@@ -227,15 +287,18 @@ export async function safeAwaitOpfsTruncate(
   await Promise.resolve(handle.truncate(newSize));
 }
 
-export function trackActiveOpfsHandle<T extends OpfsCloseableHandle>(handle: T): () => void {
-  activeOpfsHandles.add(handle);
+export function trackActiveOpfsHandle<T extends OpfsCloseableHandle>(
+  handle: T,
+  kind: OpfsHandleKind = 'unknown'
+): () => void {
+  activeOpfsHandles.set(handle, kind);
   return () => {
     activeOpfsHandles.delete(handle);
   };
 }
 
 export async function flushActiveOpfsHandles(): Promise<number> {
-  const handles = Array.from(activeOpfsHandles);
+  const handles = Array.from(activeOpfsHandles.keys());
   let flushed = 0;
   for (const handle of handles) {
     try {
@@ -248,12 +311,21 @@ export async function flushActiveOpfsHandles(): Promise<number> {
   return flushed;
 }
 
+/**
+ * Releases every tracked handle (tab hidden/closing). Writable streams are aborted, never
+ * closed: closing would commit a possibly-partial swap over the last good file. Sync handles
+ * are closed (their writes are already in place).
+ */
 export async function releaseActiveOpfsHandles(): Promise<number> {
-  const handles = Array.from(activeOpfsHandles);
+  const entries = Array.from(activeOpfsHandles.entries());
   let released = 0;
-  for (const handle of handles) {
+  for (const [handle, kind] of entries) {
     try {
-      await safeAwaitOpfsClose(handle);
+      if (kind === 'writable' || typeof (handle as OpfsWritableStream).abort === 'function') {
+        await safeAwaitOpfsAbort(handle);
+      } else {
+        await safeAwaitOpfsClose(handle);
+      }
       released++;
     } catch {
       // Ignore release failures on already-closed or invalidated handles
@@ -576,75 +648,124 @@ async function chunkDataToUint8Arrays(data: string | Uint8Array | Blob): Promise
   return chunkDataToUint8Arrays(bytes);
 }
 
-async function openOpfsHandleSink(fh: OpfsFileHandle): Promise<{
+interface OpfsHandleSink {
   handle: OpfsCloseableHandle;
+  lane: 'writable' | 'sync';
   writeChunk: (chunk: string | Uint8Array | Blob) => Promise<void>;
   flushAndSize: () => Promise<number | null>;
-}> {
+  /** Commit: close the writable swap / close the sync handle. */
+  close: () => Promise<void>;
+  /** Discard: abort the writable swap / close the sync handle (restore is the caller's job). */
+  abort: (options?: { force?: boolean }) => Promise<void>;
+  /** True once the handle was closed/aborted, including by lifecycle release under the writer. */
+  isSettled: () => boolean;
+}
+
+async function openOpfsHandleSink(fh: OpfsFileHandle): Promise<OpfsHandleSink> {
   if (typeof fh.createWritable === 'function') {
     const writable = await fh.createWritable().catch((err) => {
       emitOpfsLog({
         level: 'error',
         category: 'storage',
-        message: 'Failed to create OPFS writable stream — falling back to sync handle',
+        message: 'Failed to create OPFS writable stream',
         error: err,
       });
       throw err;
     });
-    trackActiveOpfsHandle(writable);
+    trackActiveOpfsHandle(writable, 'writable');
     return {
       handle: writable,
+      lane: 'writable',
       writeChunk: (chunk) => writeChunkedDataToWritable(writable, chunk),
       flushAndSize: async () => {
         await safeAwaitOpfsFlush(writable);
         return null;
       },
+      close: () => safeAwaitOpfsClose(writable),
+      abort: (options) => safeAwaitOpfsAbort(writable, options),
+      isSettled: () => closedOpfsHandles.has(writable),
     };
   }
 
   if (typeof fh.createSyncAccessHandle === 'function') {
     const syncHandle = await fh.createSyncAccessHandle();
-    trackActiveOpfsHandle(syncHandle);
-    await safeAwaitOpfsTruncate(syncHandle, 0);
+    trackActiveOpfsHandle(syncHandle, 'sync');
+    try {
+      await safeAwaitOpfsTruncate(syncHandle, 0);
+    } catch (err) {
+      // The target may already be truncated; do not leak the handle on top of that.
+      try {
+        await safeAwaitOpfsClose(syncHandle);
+      } catch {
+        // Preserve the truncate error.
+      }
+      throw err;
+    }
     let cursor = 0;
     return {
       handle: syncHandle,
+      lane: 'sync',
       writeChunk: async (chunk) => {
         const byteSlices = await chunkDataToUint8Arrays(chunk);
         for (const slice of byteSlices) {
-          if (slice.byteLength === 0) continue;
-          const written = syncHandle.write(slice, { at: cursor });
-          cursor += Number(written) > 0 ? Number(written) : slice.byteLength;
+          let writtenInSlice = 0;
+          while (writtenInSlice < slice.byteLength) {
+            const view = slice.subarray(writtenInSlice);
+            const written = Number(syncHandle.write(view, { at: cursor }));
+            if (!Number.isFinite(written) || written <= 0) {
+              throw new Error('OPFS sync access handle wrote no bytes.');
+            }
+            writtenInSlice += written;
+            cursor += written;
+          }
         }
       },
       flushAndSize: async () => {
         await safeAwaitOpfsFlush(syncHandle);
         return safeAwaitOpfsGetSize(syncHandle);
       },
+      close: () => safeAwaitOpfsClose(syncHandle),
+      abort: (options) => safeAwaitOpfsAbort(syncHandle, options),
+      isSettled: () => closedOpfsHandles.has(syncHandle),
     };
   }
 
   throw new Error('OPFS file handle supports neither createWritable nor createSyncAccessHandle.');
 }
 
-async function runOpfsHandleBody(
-  handle: OpfsCloseableHandle,
-  body: () => Promise<void>
-): Promise<void> {
-  let bodySucceeded = false;
+/**
+ * Runs a write body and settles the handle honestly: close (commit) only after the body fully
+ * succeeds; abort (discard) on any failure, so a partial write never replaces the last good
+ * file. A handle settled underneath the body (lifecycle release) is an aborted write, not a
+ * success. The primary error always wins over abort/close cleanup errors.
+ */
+async function runOpfsHandleBody(sink: OpfsHandleSink, body: () => Promise<void>): Promise<void> {
+  let closeAttempted = false;
   try {
     await body();
-    bodySucceeded = true;
-  } finally {
-    if (bodySucceeded) {
-      await safeAwaitOpfsClose(handle);
-    } else {
+    if (sink.isSettled()) {
+      throw new OpfsWriteAbortedError();
+    }
+    closeAttempted = true;
+    await sink.close();
+  } catch (err) {
+    // Force-abort after a failed close (swap may still be discardable); a handle settled
+    // underneath the body was already aborted/closed by lifecycle release, so leave it.
+    if (!sink.isSettled() || closeAttempted) {
       try {
-        await safeAwaitOpfsClose(handle);
-      } catch {
-        // Preserve primary write error so QuotaExceededError recovery runs cleanly
+        // Force: after a failed close the handle is marked settled, but the swap may still be
+        // discardable, and aborting is the only way to keep it off the last good file.
+        await sink.abort({ force: true });
+      } catch (abortErr) {
+        emitOpfsLog({
+          level: 'error',
+          category: 'storage',
+          message: 'Failed to abort a failed OPFS write; the previous file may not be intact',
+          error: abortErr,
+        });
       }
     }
+    throw err;
   }
 }
 
@@ -671,31 +792,119 @@ async function runOpfsWriteWithQuotaRetry(
   }
 }
 
+export interface OpfsWriteOptions {
+  /**
+   * Keep a `<fileName>.previous` copy of the file being overwritten, on either write lane, and
+   * restore it if the write fails. The sync-access-handle lane truncates the target before
+   * writing, so this copy is what makes a failed/aborted sync write undoable; on the
+   * `createWritable` lane abort already protects the original, and the copy additionally covers
+   * a kill during commit and gives readers a fallback (`readOpfsFileBytesWithPreviousFallback`).
+   * Costs one extra copy of the file (read into memory) per write, so it is opt-in.
+   */
+  keepPrevious?: boolean;
+}
+
+/** The safety-copy name for a file written with `keepPrevious`. */
+export function opfsPreviousFileName(fileName: string): string {
+  return `${fileName}.previous`;
+}
+
+interface PreviousCapture {
+  /** The caller asked for a safety copy and it was captured before any attempt ran. */
+  captured: boolean;
+  existed: boolean;
+  bytes: Uint8Array | null;
+  lane: 'writable' | 'sync' | null;
+}
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string };
+  return e.name === 'NotFoundError' || e.message === 'NotFoundError';
+}
+
+/**
+ * Captures the last good file before the first write attempt: reads it, writes the `.previous`
+ * copy, and remembers the bytes so a failed write can be undone exactly. Capturing once, before
+ * any quota retry, matters — re-capturing after a torn attempt would overwrite `.previous` with
+ * the partial file. If the existing file cannot be read, the write is refused rather than
+ * overwriting evidence the safety copy could not preserve.
+ */
+async function capturePrevious(
+  dir: OpfsDirectoryHandle,
+  fileName: string,
+  keepPrevious: boolean
+): Promise<PreviousCapture> {
+  if (!keepPrevious) {
+    return { captured: false, existed: false, bytes: null, lane: null };
+  }
+  let bytes: Uint8Array | null = null;
+  let existed = false;
+  try {
+    const existing = await dir.getFileHandle(fileName, { create: false });
+    existed = true;
+    const file = await existing.getFile();
+    bytes = new Uint8Array(await readBlobArrayBufferSafe(file));
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      throw err;
+    }
+  }
+  const fh = await dir.getFileHandle(fileName, { create: true });
+  const lane =
+    typeof fh.createWritable === 'function'
+      ? 'writable'
+      : typeof fh.createSyncAccessHandle === 'function'
+        ? 'sync'
+        : null;
+  if (bytes !== null && lane !== null) {
+    await writeFileToOpfsDir(dir, opfsPreviousFileName(fileName), bytes);
+  }
+  return { captured: true, existed, bytes, lane };
+}
+
+/**
+ * Undoes a failed write from the captured safety copy. Best-effort and logged: the original
+ * write error stays the caller's answer, and the `.previous` file remains for reader recovery
+ * if the restore itself cannot land (e.g. quota).
+ */
+async function restorePrevious(
+  dir: OpfsDirectoryHandle,
+  fileName: string,
+  capture: PreviousCapture
+): Promise<void> {
+  if (!capture.captured) return;
+  try {
+    if (capture.bytes !== null) {
+      await writeFileToOpfsDir(dir, fileName, capture.bytes);
+    } else if (!capture.existed) {
+      await removeOpfsEntrySafe(dir, fileName);
+    }
+  } catch (err) {
+    emitOpfsLog({
+      level: 'error',
+      category: 'storage',
+      message: `Failed to restore "${fileName}" from its .previous safety copy after a failed write; the .previous copy is still on disk`,
+      error: err,
+    });
+  }
+}
+
 export async function writeFileToOpfsDir(
   dir: OpfsDirectoryHandle,
   fileName: string,
   data: string | Uint8Array | Blob,
-  options?: { keepPrevious?: boolean }
+  options?: OpfsWriteOptions
 ): Promise<void> {
   const releaseLease = acquireForegroundTransferLease();
+  let capture: PreviousCapture | null = null;
   const runWrite = async () => {
-    const fh = await dir.getFileHandle(fileName, { create: true });
-    if (
-      options?.keepPrevious &&
-      typeof fh.createWritable !== 'function' &&
-      typeof fh.createSyncAccessHandle === 'function'
-    ) {
-      // The sync-handle fallback truncates the target before it writes, so a kill mid-write would
-      // destroy the last good file. Keep that file beside the target first; the callback is not
-      // passed on, so this copy is a plain write. A torn copy is harmless: a reader trusts it only
-      // when it is complete.
-      const previous = await readOpfsFileBytes(dir, fileName).catch(() => null);
-      if (previous) {
-        await writeFileToOpfsDir(dir, `${fileName}.previous`, previous);
-      }
+    if (!capture) {
+      capture = await capturePrevious(dir, fileName, Boolean(options?.keepPrevious));
     }
+    const fh = await dir.getFileHandle(fileName, { create: true });
     const sink = await openOpfsHandleSink(fh);
-    await runOpfsHandleBody(sink.handle, async () => {
+    await runOpfsHandleBody(sink, async () => {
       await sink.writeChunk(data);
       await sink.flushAndSize();
     });
@@ -707,6 +916,14 @@ export async function writeFileToOpfsDir(
       (filesRemoved) =>
         `Corrective action: QuotaExceededError during OPFS write "${fileName}" — purged ${filesRemoved} /tmp file(s) and retrying once`
     );
+  } catch (err) {
+    // Writable lane: abort already kept the original. Sync lane: writes landed in place, so
+    // put the captured last good file back.
+    const captured = capture as PreviousCapture | null;
+    if (captured && captured.lane === 'sync') {
+      await restorePrevious(dir, fileName, captured);
+    }
+    throw err;
   } finally {
     releaseLease();
   }
@@ -719,19 +936,24 @@ export type OpfsChunkProducer = () =>
 
 /**
  * Writes a chunk stream to `dir/fileName` without materialising the payload, with the same
- * `try/finally` close guard and QuotaExceededError purge-and-retry as `writeFileToOpfsDir`.
+ * abort-on-error guard and QuotaExceededError purge-and-retry as `writeFileToOpfsDir`.
  * The producer must be re-callable because a retry restarts the stream from the beginning.
  */
 export async function writeChunksToOpfsDir(
   dir: OpfsDirectoryHandle,
   fileName: string,
-  produceChunks: OpfsChunkProducer
+  produceChunks: OpfsChunkProducer,
+  options?: OpfsWriteOptions
 ): Promise<void> {
   const releaseLease = acquireForegroundTransferLease();
+  let capture: PreviousCapture | null = null;
   const runWrite = async () => {
+    if (!capture) {
+      capture = await capturePrevious(dir, fileName, Boolean(options?.keepPrevious));
+    }
     const fh = await dir.getFileHandle(fileName, { create: true });
     const sink = await openOpfsHandleSink(fh);
-    await runOpfsHandleBody(sink.handle, async () => {
+    await runOpfsHandleBody(sink, async () => {
       for await (const chunk of produceChunks()) {
         if (typeof chunk === 'string') {
           if (chunk.length === 0) continue;
@@ -750,6 +972,12 @@ export async function writeChunksToOpfsDir(
       (filesRemoved) =>
         `Corrective action: QuotaExceededError during streamed OPFS write "${fileName}" — purged ${filesRemoved} /tmp file(s) and retrying once`
     );
+  } catch (err) {
+    const captured = capture as PreviousCapture | null;
+    if (captured && captured.lane === 'sync') {
+      await restorePrevious(dir, fileName, captured);
+    }
+    throw err;
   } finally {
     releaseLease();
   }
@@ -765,37 +993,202 @@ export interface OpfsFileChunkWriter {
  * Opens an OPFS file for incremental chunk writes. Unlike `writeFileToOpfsDir`, this never holds
  * the whole payload in memory: the caller streams text or bytes and closes when finished, so a
  * file larger than the remaining heap can still be written.
+ *
+ * `abort()` is a real abort: on the `createWritable` lane the staged swap is discarded and the
+ * previous file stands. On the sync-access-handle lane writes land in place, so abort can only
+ * undo them when `keepPrevious` captured the previous file first — without it, abort closes the
+ * handle and the partial file remains for the caller to remove. A failed `write()` poisons the
+ * writer: `close()` then aborts/restores and rethrows instead of committing the partial file.
+ * The writer holds a foreground-transfer lease until it settles, so hiding the tab flushes
+ * rather than releasing it mid-write.
  */
 export async function openOpfsFileChunkWriter(
   dir: OpfsDirectoryHandle,
-  fileName: string
+  fileName: string,
+  options?: OpfsWriteOptions
 ): Promise<OpfsFileChunkWriter> {
-  const fh = await dir.getFileHandle(fileName, { create: true });
-  const sink = await openOpfsHandleSink(fh);
-  let closed = false;
+  const releaseLease = acquireForegroundTransferLease();
+  let capture: PreviousCapture | null = null;
+  let sink: OpfsHandleSink;
+  try {
+    capture = await capturePrevious(dir, fileName, Boolean(options?.keepPrevious));
+    const fh = await dir.getFileHandle(fileName, { create: true });
+    sink = await openOpfsHandleSink(fh);
+  } catch (err) {
+    // A sync-lane open may already have truncated the target; put the last good file back.
+    // (capture is assigned before the sink opens; if capture itself failed, main is untouched.)
+    const partialCapture = capture;
+    if (partialCapture && partialCapture.lane === 'sync') {
+      await restorePrevious(dir, fileName, partialCapture);
+    }
+    releaseLease();
+    throw err;
+  }
+  const openedCapture = capture as PreviousCapture;
+  let settled = false;
+  let writeError: unknown = null;
+  let hasWriteError = false;
+  let terminalError: OpfsWriteAbortedError | null = null;
+
+  const settle = (): boolean => {
+    if (settled) return false;
+    settled = true;
+    releaseLease();
+    return true;
+  };
+
+  const abortAndRestore = async (): Promise<void> => {
+    try {
+      await sink.abort({ force: true });
+    } catch (err) {
+      emitOpfsLog({
+        level: 'error',
+        category: 'storage',
+        message: `Failed to abort OPFS chunk writer for "${fileName}"`,
+        error: err,
+      });
+    }
+    if (sink.lane === 'sync') {
+      await restorePrevious(dir, fileName, openedCapture);
+    }
+  };
 
   return {
     async write(chunk: string | Uint8Array): Promise<void> {
-      if (closed) throw new Error('OPFS chunk writer is already closed.');
-      await sink.writeChunk(chunk);
-    },
-    async close(): Promise<{ byteSize: number | null }> {
-      if (closed) return { byteSize: null };
-      closed = true;
-      const byteSize = await sink.flushAndSize();
-      await safeAwaitOpfsClose(sink.handle);
-      return { byteSize };
-    },
-    async abort(): Promise<void> {
-      if (closed) return;
-      closed = true;
+      if (settled) throw new Error('OPFS chunk writer is already closed.');
+      if (hasWriteError) throw writeError;
+      if (sink.isSettled()) {
+        terminalError = new OpfsWriteAbortedError(
+          `OPFS chunk writer for "${fileName}" was aborted (released) before it could commit; the previous file was kept.`
+        );
+        settle();
+        if (sink.lane === 'sync') {
+          await restorePrevious(dir, fileName, openedCapture);
+        }
+        throw terminalError;
+      }
       try {
-        await safeAwaitOpfsClose(sink.handle);
-      } catch {
-        // Best-effort: the caller removes the partial file itself.
+        await sink.writeChunk(chunk);
+      } catch (err) {
+        hasWriteError = true;
+        writeError = err;
+        throw err;
       }
     },
+    async close(): Promise<{ byteSize: number | null }> {
+      if (terminalError) throw terminalError;
+      if (settled) return { byteSize: null };
+      if (hasWriteError) {
+        settle();
+        await abortAndRestore();
+        throw writeError;
+      }
+      if (sink.isSettled()) {
+        settle();
+        if (sink.lane === 'sync') {
+          await restorePrevious(dir, fileName, openedCapture);
+        }
+        terminalError = new OpfsWriteAbortedError(
+          `OPFS chunk writer for "${fileName}" was aborted (released) before it could commit; the previous file was kept.`
+        );
+        throw terminalError;
+      }
+      try {
+        const byteSize = await sink.flushAndSize();
+        await sink.close();
+        settle();
+        return { byteSize };
+      } catch (err) {
+        settle();
+        // Commit outcome is unknown after a flush/close failure; discard what can still be
+        // discarded and restore the safety copy so the error answer matches what is on disk.
+        try {
+          await sink.abort({ force: true });
+        } catch {
+          // Logged by restore outcome below; the close error stays primary.
+        }
+        await restorePrevious(dir, fileName, openedCapture);
+        throw err;
+      }
+    },
+    async abort(): Promise<void> {
+      if (!settle()) return;
+      await abortAndRestore();
+    },
   };
+}
+
+/**
+ * Reads a file with its `.previous` safety copy as fallback: the main file wins when it exists
+ * and is usable; otherwise a usable `.previous` is returned with `source: 'previous'` so the
+ * caller knows it is looking at the older copy and can say so. `isUsable` is the caller's
+ * completeness check (parse/header/checksum) — without it, a non-empty main file is trusted and
+ * an empty/missing one falls back. If neither copy is usable, the main file (or `.previous` when
+ * main is absent) is still returned so the caller can inspect the evidence; `null` means neither
+ * file exists.
+ */
+export async function readOpfsFileBytesWithPreviousFallback(
+  dir: OpfsDirectoryHandle,
+  fileName: string,
+  options?: {
+    isUsable?: (bytes: Uint8Array) => boolean;
+    onReadError?: (error: unknown) => void;
+  }
+): Promise<{ bytes: Uint8Array; source: 'main' | 'previous' } | null> {
+  const isUsable = options?.isUsable ?? ((bytes: Uint8Array) => bytes.byteLength > 0);
+  const main = await readOpfsFileBytes(dir, fileName, options?.onReadError);
+  if (main !== null && isUsable(main)) {
+    return { bytes: main, source: 'main' };
+  }
+  const previous = await readOpfsFileBytes(
+    dir,
+    opfsPreviousFileName(fileName),
+    options?.onReadError
+  );
+  if (previous !== null && isUsable(previous)) {
+    return { bytes: previous, source: 'previous' };
+  }
+  if (main !== null) return { bytes: main, source: 'main' };
+  if (previous !== null) return { bytes: previous, source: 'previous' };
+  return null;
+}
+
+/** Text form of `readOpfsFileBytesWithPreviousFallback`. */
+export async function readOpfsFileTextWithPreviousFallback(
+  dir: OpfsDirectoryHandle,
+  fileName: string,
+  options?: {
+    isUsable?: (text: string) => boolean;
+    onReadError?: (error: unknown) => void;
+  }
+): Promise<{ text: string; source: 'main' | 'previous' } | null> {
+  const result = await readOpfsFileBytesWithPreviousFallback(dir, fileName, {
+    onReadError: options?.onReadError,
+    isUsable: options?.isUsable
+      ? (bytes) =>
+          options.isUsable!(
+            typeof TextDecoder === 'function'
+              ? new TextDecoder('utf-8').decode(bytes)
+              : Array.from(bytes, (byte) => String.fromCharCode(byte)).join('')
+          )
+      : undefined,
+  });
+  if (!result) return null;
+  return { text: await readBlobTextSafe(new Blob([result.bytes as BlobPart])), source: result.source };
+}
+
+/**
+ * Explicit recovery: copies the `.previous` safety copy back over the main file. Returns false
+ * when there is no `.previous` copy to restore. The `.previous` file itself is left in place.
+ */
+export async function restoreOpfsFileFromPrevious(
+  dir: OpfsDirectoryHandle,
+  fileName: string
+): Promise<boolean> {
+  const previous = await readOpfsFileBytes(dir, opfsPreviousFileName(fileName));
+  if (previous === null) return false;
+  await writeFileToOpfsDir(dir, fileName, previous);
+  return true;
 }
 
 export async function purgeOpfsTmp(options: { includeActive?: boolean } = {}): Promise<{
@@ -875,7 +1268,7 @@ export async function writeTempOpfsFileStreamed<T = void>(
       const sink = await openOpfsHandleSink(fh);
       let meta!: T;
       let flushedSize: number | null = null;
-      await runOpfsHandleBody(sink.handle, async () => {
+      await runOpfsHandleBody(sink, async () => {
         meta = await produceChunks(async (chunk) => {
           if (typeof chunk === 'string' && chunk.length === 0) return;
           if (chunk instanceof Uint8Array && chunk.byteLength === 0) return;

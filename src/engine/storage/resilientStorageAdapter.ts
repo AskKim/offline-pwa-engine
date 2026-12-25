@@ -26,7 +26,9 @@ import { NativeBridgeStorageAdapter } from './nativeBridgeStorageAdapter';
 import { SqliteWasmStorageAdapter } from './sqliteWasmStorageAdapter';
 import {
   createStagedStorageTransaction,
+  FollowerReadOnlyError,
   hasStorageOperation,
+  StorageBatchUnsupportedError,
   type IStorageAdapter,
   type StorageBatchOperation,
   type StorageFilterOptions,
@@ -134,9 +136,11 @@ export function writerLeaseLockName(namespace: string): string {
 }
 
 /**
- * Read-only follower over the whole-image snapshot adapter. Writes do not reach storage: the
- * follower shows one quiet line instead of an error, and stays read-only until the writer lease is
- * promoted after the leader tab closes.
+ * Read-only follower over the whole-image snapshot adapter. Writes do not reach storage and
+ * reject with `FollowerReadOnlyError` — resolving would report a save that never happened and
+ * the work would vanish when the tab closes. The one quiet follower line is still reported as a
+ * storage warning for the UI, and the adapter stays read-only until the writer lease is promoted
+ * after the leader tab closes.
  */
 export class FollowerStorageAdapter implements IStorageAdapter {
   private delegate: IStorageAdapter;
@@ -201,26 +205,29 @@ export class FollowerStorageAdapter implements IStorageAdapter {
     return this.delegate.getItem(key);
   }
 
+  /** Refuse a follower write loudly: warn once for the UI, then reject so nothing is silently dropped. */
+  private refuseFollowerWrite(operation: string): never {
+    this.noteFollowerSave();
+    throw new FollowerReadOnlyError(operation, FOLLOWER_SAVING_LINE);
+  }
+
   public async setItem(key: string, value: Uint8Array | string): Promise<void> {
     if (this.lease.isFollower()) {
-      this.noteFollowerSave();
-      return;
+      this.refuseFollowerWrite('setItem');
     }
     await this.delegate.setItem(key, value);
   }
 
   public async removeItem(key: string): Promise<void> {
     if (this.lease.isFollower()) {
-      this.noteFollowerSave();
-      return;
+      this.refuseFollowerWrite('removeItem');
     }
     await this.delegate.removeItem(key);
   }
 
   public async clear(): Promise<void> {
     if (this.lease.isFollower()) {
-      this.noteFollowerSave();
-      return;
+      this.refuseFollowerWrite('clear');
     }
     await this.delegate.clear();
   }
@@ -238,21 +245,36 @@ export class FollowerStorageAdapter implements IStorageAdapter {
   }
 
   public async batch(operations: StorageBatchOperation[]): Promise<void> {
+    // An empty batch stores nothing, so there is nothing to drop; it resolves on every tab.
+    if (operations.length === 0) return;
     if (this.lease.isFollower()) {
-      this.noteFollowerSave();
-      return;
+      this.refuseFollowerWrite('batch');
     }
-    await this.delegate.batch?.(operations);
+    await this.delegateBatch(operations);
   }
 
   public async beginTransaction(): Promise<StorageTransaction> {
     return createStagedStorageTransaction(async (staged) => {
+      if (staged.length === 0) return;
       if (this.lease.isFollower()) {
-        this.noteFollowerSave();
-        return;
+        this.refuseFollowerWrite('transaction commit');
       }
-      await this.delegate.batch?.(staged);
+      await this.delegateBatch(staged);
     });
+  }
+
+  /**
+   * A delegate without `batch()` must refuse, not silently resolve: the staged operations would
+   * be dropped while the caller believes they were stored atomically.
+   */
+  private async delegateBatch(operations: StorageBatchOperation[]): Promise<void> {
+    if (typeof this.delegate.batch !== 'function') {
+      throw new StorageBatchUnsupportedError(
+        this.delegate.name,
+        this.delegate.capabilities.driver
+      );
+    }
+    await this.delegate.batch(operations);
   }
 
   public async flush(): Promise<void> {

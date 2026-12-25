@@ -3,6 +3,7 @@ import {
   detectDocumentPrintOrientation,
   extractScopedPrintCssFromRawCss,
   isUnsafePrintStageUrlAttribute,
+  sanitizePrintStageCss,
   sanitizePrintStageHtml,
   scopePrintSelectorList,
 } from '@features/document-export';
@@ -97,11 +98,14 @@ describe('PrintPreviewModal pure CSS scoping, orientation & native share helpers
   });
 
   it('refuses a body built to outlast the strip instead of returning one still carrying markup', () => {
-    // Every nested `<scr` layer costs one pass, so twelve layers cannot converge inside the
-    // eight-pass cap. The old answer was "the last stripped value", which still carries markup when
-    // the input is built that way; the new answer is an empty stage, which is never markup.
+    // Twelve nested `<scr` layers around a script tag: the tag scanner dismantles them to an
+    // unknown `<scr>` element and text, which is a converged, script-free fixed point. What must
+    // never come back is a value still carrying a script tag; a body that cannot converge inside
+    // the eight-pass cap is refused as an empty stage instead.
     const layered = `<div>${'<scr'.repeat(12)}<script>${'ipt>'.repeat(12)}</div>`;
-    expect(sanitizePrintStageHtml(layered)).toBe('');
+    const dismantled = sanitizePrintStageHtml(layered);
+    expect(dismantled).not.toMatch(/<script/i);
+    expect(dismantled).not.toContain('alert');
 
     // A body that converges well inside the cap still prints: the refusal is the cap, not nesting.
     const converges = sanitizePrintStageHtml(`<div>${'<scr'.repeat(3)}<script>${'ipt>'.repeat(3)}ok</div>`);
@@ -129,5 +133,90 @@ describe('PrintPreviewModal pure CSS scoping, orientation & native share helpers
     const cleaned = sanitizePrintStageHtml('<a href="data:text/html,<b>go</b>">Open</a>');
     expect(cleaned).not.toMatch(/data:/i);
     expect(cleaned).toContain('Open');
+  });
+});
+
+describe('print-stage sanitiser entity and external-resource bypasses (audit #4 finding 1)', () => {
+  it('strips entity-encoded javascript:/vbscript:/data: navigation URLs', () => {
+    const attacks = [
+      '<a href="&#106;avascript:alert(1)">x</a>',
+      '<a href="jav&#x09;ascript:alert(1)">x</a>',
+      '<a href="&#x6A;avascript&colon;alert(1)">x</a>',
+      '<a href="java&NewLine;script:alert(1)">x</a>',
+      '<a href=" &#14; javascript:alert(1)">x</a>',
+      '<form><button formaction="&#106;avascript:alert(1)">go</button></form>',
+      '<form action="vbscript:msgbox(1)"><input type="submit"></form>',
+      '<a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">x</a>',
+      '<svg><a xlink:href="&#106;avascript:alert(1)"><text>x</text></a></svg>',
+      "<a href='&#106;avascript:alert(1)'>x</a>",
+      '<a href=&#106;avascript:alert(1)>x</a>',
+      '<img src="&#106;avascript:alert(1)" alt="x">',
+      '<img src="data:text/html,<b>x</b>" alt="x">',
+      '<video poster="javascript:alert(1)"></video>',
+    ];
+    for (const attack of attacks) {
+      const cleaned = sanitizePrintStageHtml(attack);
+      expect(cleaned, attack).not.toMatch(/javascript|vbscript|data:text\/html/i);
+      expect(cleaned, attack).not.toMatch(/&#0*106;|&#x6a;/i);
+    }
+  });
+
+  it('decodes entities in the URL helper itself, once', () => {
+    expect(isUnsafePrintStageUrlAttribute('href', '&#106;avascript:alert(1)')).toBe(true);
+    expect(isUnsafePrintStageUrlAttribute('href', 'jav&#x09;ascript:alert(1)')).toBe(true);
+    expect(isUnsafePrintStageUrlAttribute('href', 'javascript&colon;alert(1)')).toBe(true);
+    // Double-encoded text decodes once in the browser to a harmless relative URL.
+    expect(isUnsafePrintStageUrlAttribute('href', '&amp;#106;avascript:alert(1)')).toBe(false);
+    expect(isUnsafePrintStageUrlAttribute('href', 'https://example.org/?a=1&amp;b=2')).toBe(false);
+  });
+
+  it('strips @import and external stylesheet links, keeps legitimate print markup', () => {
+    const dirty = [
+      '<link rel="stylesheet" href="https://evil.example/y.css">',
+      '<link rel="preload" as="style" href="//evil.example/z.css">',
+      '<style>@import "https://evil.example/x.css"; .card { color: #111; }</style>',
+      '<style>@import url(https://evil.example/x.css) print; .card { margin: 0; }</style>',
+      '<style>@\\69mport "https://evil.example/escaped.css"; .card { padding: 0; }</style>',
+      '<p style="color: red; background: url(javascript:alert(1))">Note</p>',
+      '<h1>Record</h1>',
+      '<a href="https://example.org/care?a=1&amp;b=2">Care notes</a>',
+      '<a href="#details">Details</a>',
+      '<img src="data:image/png;base64,iVBORw0KGgo=" alt="Photo">',
+      '<img srcset="data:image/png;base64,iVBORw0KGgo= 1x, https://example.org/p@2x.png 2x" alt="Photo">',
+      '<table><tr><td>9#5</td></tr></table>',
+    ].join('\n');
+    const cleaned = sanitizePrintStageHtml(dirty);
+    expect(cleaned).not.toMatch(/<link/i);
+    expect(cleaned).not.toMatch(/@import|evil\.example/i);
+    expect(cleaned).not.toMatch(/javascript:/i);
+    expect(cleaned).toContain('.card { color: #111; }');
+    expect(cleaned).toContain('.card { margin: 0; }');
+    expect(cleaned).toContain('<h1>Record</h1>');
+    expect(cleaned).toContain('href="https://example.org/care?a=1&amp;b=2"');
+    expect(cleaned).toContain('href="#details"');
+    expect(cleaned).toContain('data:image/png;base64,iVBORw0KGgo=');
+    expect(cleaned).toContain('<td>9#5</td>');
+  });
+
+  it('keeps attribute-like text in prose and drops ping trackers', () => {
+    const cleaned = sanitizePrintStageHtml(
+      '<p>Write href="javascript:example" in the notes.</p><a href="https://example.org" ping="https://tracker.example/p">x</a>'
+    );
+    expect(cleaned).toContain('href="javascript:example" in the notes');
+    expect(cleaned).not.toContain('ping=');
+    expect(cleaned).not.toContain('tracker.example');
+  });
+});
+
+describe('print-stage sanitiser keeps legitimate unquoted attributes and seals CSS breakout', () => {
+  it('keeps an unquoted href with a query string intact', () => {
+    expect(sanitizePrintStageHtml('<a href=?page=2&sort=asc>next</a>')).toBe(
+      '<a href=?page=2&sort=asc>next</a>'
+    );
+  });
+
+  it('removes a style breakout from CSS even without a closing bracket', () => {
+    expect(sanitizePrintStageCss('.a { color: red } </style')).not.toMatch(/<\/style/i);
+    expect(sanitizePrintStageCss('.a { color: red } </style><p>x</p>')).toContain('.a { color: red }');
   });
 });

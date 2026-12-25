@@ -153,7 +153,7 @@ export interface IStorageAdapter {
   /** True while another tab holds the writer lease and this adapter is a read-only follower. */
   isFollower?(): boolean;
 
-  /** Shows the one quiet follower saving line when a follower save is skipped. */
+  /** Shows the one quiet follower saving line; follower writes still reject (see FollowerReadOnlyError). */
   noteFollowerSave?(): void;
 }
 
@@ -183,6 +183,43 @@ export function hasStorageOperation(adapter: IStorageAdapter, operation: Storage
 }
 
 /**
+ * A write was attempted from a read-only follower tab (another tab holds the writer lease).
+ * The write was NOT stored. Callers should surface this to the user — e.g. show the follower
+ * saving line — and keep the unsaved work in hand for a retry once this tab becomes the writer,
+ * rather than treating the save as done.
+ */
+export class FollowerReadOnlyError extends Error {
+  readonly operation: string;
+
+  constructor(operation: string, message?: string) {
+    super(
+      message ??
+        `This tab is read-only because another tab is saving; ${operation} was not stored.`
+    );
+    this.name = 'FollowerReadOnlyError';
+    this.operation = operation;
+  }
+}
+
+/**
+ * A batch/transaction commit reached an adapter that does not implement `batch()`. The staged
+ * operations were NOT stored; resolving silently would drop them while reporting success.
+ */
+export class StorageBatchUnsupportedError extends Error {
+  readonly adapterName: string;
+  readonly operation: string;
+
+  constructor(adapterName: string, driver?: string, operation = 'batch') {
+    super(
+      `Storage adapter ${adapterName}${driver ? ` (${driver})` : ''} does not support ${operation}; the staged operations were not stored.`
+    );
+    this.name = 'StorageBatchUnsupportedError';
+    this.adapterName = adapterName;
+    this.operation = operation;
+  }
+}
+
+/**
  * Throws instead of silently doing nothing when a caller needs an operation this backend lacks.
  * Use it where skipping the write would be a correctness bug, not a graceful degradation.
  */
@@ -191,6 +228,9 @@ export function assertStorageOperation(
   operation: StorageOperation
 ): void {
   if (!hasStorageOperation(adapter, operation)) {
+    if (operation === 'batch' || operation === 'beginTransaction') {
+      throw new StorageBatchUnsupportedError(adapter.name, adapter.capabilities.driver, operation);
+    }
     throw new Error(
       `Storage adapter ${adapter.name} (${adapter.capabilities.driver}) does not support ${operation}`
     );

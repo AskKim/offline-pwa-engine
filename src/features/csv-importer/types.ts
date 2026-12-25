@@ -8,6 +8,10 @@
  * Schema-Agnostic CSV Importer Contracts (`@features/csv-importer/types.ts`).
  */
 
+import type { DelimitedTableTruncation } from '@engine/codecs/archiveAndCsvUtils';
+
+export type { DelimitedTableTruncation };
+
 export type CsvFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'date' | 'enum';
 
 export interface CsvFieldDefinition<TFieldKey extends string = string> {
@@ -52,6 +56,11 @@ export interface CsvColumnMapping<TFieldKey extends string = string> {
 }
 
 export interface CsvRowIssue {
+  /**
+   * 1-based data-row index for validation issues. Parse-level warnings (refused or truncated
+   * rows/cells) use 0 and name the file line in `message`, since they may not correspond to
+   * any imported record.
+   */
   readonly rowIndex: number;
   readonly field?: string;
   readonly severity: 'error' | 'warning';
@@ -79,10 +88,26 @@ export interface CsvImportResult<TRecord, TFieldKey extends string = string> {
   readonly schemaId: string;
   readonly headers: string[];
   readonly columns: CsvColumnMapping<TFieldKey>[];
+  /** Data rows read, including overflow rows refused whole; blank rows are counted separately. */
   readonly totalRows: number;
   readonly validRecords: TRecord[];
   readonly issues: CsvRowIssue[];
   readonly savedCount: number;
+  /** Rows not imported: invalid rows plus overflow rows refused whole. */
   readonly skippedRowCount: number;
   readonly dryRun: boolean;
+  /**
+   * Parse-level losses in plain words: refused overflow rows, cells cut at the
+   * 20,000-character cap, headers cut at 200. Also mirrored into `issues` as warnings.
+   * Empty means nothing was dropped or cut; a preview must show these when non-empty.
+   */
+  readonly warnings: string[];
+  /** Body rows that held no value at all. */
+  readonly blankRowCount: number;
+  /** Per-truncation detail (capped list; the counts below stay exact). */
+  readonly truncations: DelimitedTableTruncation[];
+  readonly truncatedCellCount: number;
+  readonly truncatedHeaderCount: number;
+  readonly refusedOverflowRowCount: number;
+  readonly droppedOverflowCellCount: number;
 }

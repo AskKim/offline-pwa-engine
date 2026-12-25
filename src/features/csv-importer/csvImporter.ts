@@ -210,8 +210,14 @@ export function parseAndValidateCsv<TRecord, TFieldKey extends string = string>(
   }
 
   const validRecords: TRecord[] = [];
-  const issues: CsvRowIssue[] = [];
-  let skippedRowCount = 0;
+  // Parse-level losses (refused overflow rows, capped cells/headers) lead the issues as
+  // warnings: they describe what never reached validation, in the file's own line numbers.
+  const issues: CsvRowIssue[] = table.warnings.map((message) => ({
+    rowIndex: 0,
+    severity: 'warning' as const,
+    message,
+  }));
+  let skippedRowCount = table.refusedOverflowRowCount;
 
   table.rows.forEach((rawRow, idx) => {
     const rowIndex = idx + 1;
@@ -305,15 +311,26 @@ export function parseAndValidateCsv<TRecord, TFieldKey extends string = string>(
   const hasErrors = issues.some((issue) => issue.severity === 'error');
 
   return {
-    ok: skipInvalid ? validRecords.length > 0 || table.rows.length === 0 : !hasErrors,
+    // A file whose every data row was refused is not a successful empty import.
+    ok: skipInvalid
+      ? validRecords.length > 0 ||
+        (table.rows.length === 0 && table.refusedOverflowRowCount === 0)
+      : !hasErrors,
     schemaId: schema.schemaId,
     headers: table.headers,
     columns,
-    totalRows: table.rows.length,
+    totalRows: table.rows.length + table.refusedOverflowRowCount,
     validRecords: !skipInvalid && hasErrors ? [] : validRecords,
     issues,
     skippedRowCount,
     dryRun: Boolean(options.dryRun),
+    warnings: table.warnings,
+    blankRowCount: table.blankRowCount,
+    truncations: table.truncations,
+    truncatedCellCount: table.truncatedCellCount,
+    truncatedHeaderCount: table.truncatedHeaderCount,
+    refusedOverflowRowCount: table.refusedOverflowRowCount,
+    droppedOverflowCellCount: table.droppedOverflowCellCount,
   };
 }
 

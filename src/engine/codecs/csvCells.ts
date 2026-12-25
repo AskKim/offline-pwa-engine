@@ -92,20 +92,70 @@ export function sanitizeCsvFormulaCell(rawText: string): string {
   return value;
 }
 
+/** What one escaped cell kept, and whether the cap cut it. */
+export interface CsvCellEscapeReport {
+  /** The escaped cell text, ready to join into a row. */
+  text: string;
+  /** True when the cleaned value was longer than the cap and its tail was dropped. */
+  truncated: boolean;
+  /** Cleaned length before the cap (control characters already stripped). */
+  originalLength: number;
+  /** Cleaned length kept, before any formula-prefix apostrophe or quoting. */
+  keptLength: number;
+  /** The cap that was applied. */
+  maxLength: number;
+}
+
 /**
  * Escapes a single CSV cell per RFC 4180 with formula-injection and control-character protection,
- * keeping at most `maxLength` characters of the raw value.
+ * keeping at most `maxLength` characters, and reports whether the cap cut the value. Exporters
+ * must use this form (or aggregate it) so a cut cell is counted and warned about, never silent.
+ */
+export function escapeCsvCellWithLimitReport(
+  value: unknown,
+  maxLength: number
+): CsvCellEscapeReport {
+  const cleaned = sanitizePlainText(String(value ?? ''), Number.POSITIVE_INFINITY);
+  // A malformed cap keeps nothing rather than silently disabling the guard.
+  const cap =
+    maxLength === Number.POSITIVE_INFINITY
+      ? maxLength
+      : Number.isFinite(maxLength) && maxLength > 0
+        ? Math.floor(maxLength)
+        : 0;
+  let kept = cleaned;
+  if (cleaned.length > cap) {
+    kept = cleaned.slice(0, cap);
+    const lastCode = kept.charCodeAt(kept.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) kept = kept.slice(0, -1);
+  }
+  const safe = sanitizeCsvFormulaCell(kept);
+  const text =
+    safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')
+      ? `"${safe.replace(/"/g, '""')}"`
+      : safe;
+  return {
+    text,
+    truncated: kept.length < cleaned.length,
+    originalLength: cleaned.length,
+    keptLength: kept.length,
+    maxLength: cap,
+  };
+}
+
+/**
+ * Escapes a single CSV cell per RFC 4180 with formula-injection and control-character protection,
+ * keeping at most `maxLength` characters of the raw value. String-only convenience form: it
+ * cannot report a cut, so anywhere a keeper's data is exported use
+ * `escapeCsvCellWithLimitReport` and surface `truncated`.
  */
 export function escapeCsvCellWithLimit(value: unknown, maxLength: number): string {
-  const safe = sanitizeCsvFormulaCell(sanitizePlainText(String(value ?? ''), maxLength));
-  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
+  return escapeCsvCellWithLimitReport(value, maxLength).text;
 }
 
 /**
  * Single-argument escaper using the default cap; safe to pass directly to `Array.prototype.map`.
+ * Like `escapeCsvCellWithLimit`, it cannot report a cut — see the report form for exports.
  */
 export function escapeCsvCell(value: unknown): string {
   return escapeCsvCellWithLimit(value, DEFAULT_CSV_CELL_MAX_LENGTH);

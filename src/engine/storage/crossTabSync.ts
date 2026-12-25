@@ -8,9 +8,13 @@
  * Content-Agnostic Cross-Tab Mutex & Commit Event Bus
  * (`@engine/storage/crossTabSync.ts`).
  *
- * Provides FIFO in-tab queueing + `navigator.locks` mutual exclusion with bounded timeout
- * and restricted-browser fallback, plus a parameterized `BroadcastChannel` + `localStorage`
- * commit notification bus with self-tab filtering and epoch deduplication.
+ * Provides FIFO in-tab queueing + `navigator.locks` mutual exclusion that fails closed: a lock
+ * timeout, a tab-hide abort of the pending request, or a lock-request error rejects with a typed
+ * `CrossTabLockError` instead of running the task unlocked while another tab may still hold the
+ * lock. Running unlocked is available only as an explicit per-call opt-in for tasks where overlap
+ * is harmless (reads, idempotent work) — never for database writes. Also provides a parameterized
+ * `BroadcastChannel` + `localStorage` commit notification bus with self-tab filtering and epoch
+ * deduplication.
  */
 
 import {
@@ -21,9 +25,86 @@ import {
   trackBroadcastChannel,
 } from './browserProbes';
 import { randomHexToken } from '../primitives/randomToken';
+import type { IDiagnosticSink } from '../primitives/diagnosticSink';
 
-const DEFAULT_WEB_LOCK_TIMEOUT_MS = 5000;
+/**
+ * How long a cross-tab lock request queues by default before failing closed. Long enough for a
+ * slow save in another tab to finish; after it, the caller is told the save did not happen
+ * (typed rejection) rather than the write proceeding with no lock at all.
+ */
+export const DEFAULT_CROSS_TAB_LOCK_TIMEOUT_MS = 30_000;
+
 const inTabLockQueues = new Map<string, Promise<void>>();
+
+export type CrossTabLockFailureReason = 'timeout' | 'aborted' | 'request-failed' | 'unavailable';
+
+/**
+ * The cross-tab lock could not be acquired, so the task was NOT run. This is the fail-closed
+ * answer: the caller keeps its unsaved work and can tell the user to retry, instead of writing
+ * while another tab holds the lock.
+ */
+export class CrossTabLockError extends Error {
+  readonly lockName: string;
+  readonly reason: CrossTabLockFailureReason;
+  readonly cause?: unknown;
+
+  constructor(lockName: string, reason: CrossTabLockFailureReason, cause?: unknown) {
+    super(
+      reason === 'timeout'
+        ? `Cross-tab lock "${lockName}" was not granted in time; the task was not run. Another tab may still be saving — retry instead of writing unlocked.`
+        : reason === 'aborted'
+          ? `Cross-tab lock "${lockName}" request was aborted (tab hidden or closing); the task was not run.`
+          : reason === 'unavailable'
+            ? `Cross-tab lock "${lockName}" is unavailable (no Web Locks API) and the caller required it; the task was not run.`
+            : `Cross-tab lock "${lockName}" request failed; the task was not run rather than writing unlocked.`
+    );
+    this.name = 'CrossTabLockError';
+    this.lockName = lockName;
+    this.reason = reason;
+    this.cause = cause;
+  }
+}
+
+export interface WithCrossTabLockOptions {
+  /** Ms to queue for the lock before failing closed. Defaults to DEFAULT_CROSS_TAB_LOCK_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /**
+   * Explicit opt-in: run the task with no lock if the lock times out, is aborted, or the request
+   * fails. Only safe for work where two tabs overlapping is harmless (reads, idempotent tasks).
+   * Never set this for a database write. Default false (fail closed).
+   */
+  allowUnlockedFallback?: boolean;
+  /**
+   * Fail closed when the browser has no Web Locks API at all, instead of the documented
+   * single-tab path (task runs, in-tab FIFO still applies). Set for writes that must never
+   * overlap another tab even on restricted browsers. Default false.
+   */
+  requireWebLocks?: boolean;
+  /** Receives a warning whenever the lock fails closed or an unlocked path is taken. */
+  diagnosticSink?: IDiagnosticSink;
+}
+
+function logLockEvent(
+  options: WithCrossTabLockOptions | undefined,
+  message: string,
+  context: Record<string, unknown>
+): void {
+  if (options?.diagnosticSink) {
+    try {
+      options.diagnosticSink.log({ level: 'warn', category: 'cross-tab-lock', message, context });
+      return;
+    } catch {
+      // A broken sink must not change lock behaviour; fall through to the console.
+    }
+  }
+  try {
+    if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+      console.warn(`[cross-tab-lock] ${message}`, context);
+    }
+  } catch {
+    // Logging is best-effort.
+  }
+}
 
 export function generateTabId(prefix = 'tab'): string {
   const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
@@ -34,136 +115,142 @@ export function generateTabId(prefix = 'tab'): string {
 export function withCrossTabLock<T>(
   lockName: string,
   task: () => Promise<T>,
-  options?: { timeoutMs?: number }
+  options?: WithCrossTabLockOptions
 ): Promise<T> {
   const prev = inTabLockQueues.get(lockName) ?? Promise.resolve();
-  const lockTimeoutMs = Math.max(10, options?.timeoutMs ?? DEFAULT_WEB_LOCK_TIMEOUT_MS);
+  const lockTimeoutMs = Math.max(10, options?.timeoutMs ?? DEFAULT_CROSS_TAB_LOCK_TIMEOUT_MS);
+  const allowUnlockedFallback = options?.allowUnlockedFallback === true;
 
   const executeWithWebLock = async (): Promise<T> => {
     const locks = getSafeWebLocks();
     if (!locks) {
+      if (options?.requireWebLocks) {
+        const error = new CrossTabLockError(lockName, 'unavailable');
+        logLockEvent(options, error.message, { lockName, reason: 'unavailable' });
+        throw error;
+      }
+      // No Web Locks API: the documented single-tab path. In-tab FIFO queueing still applies,
+      // but nothing excludes another tab, so say so where a developer will see it.
+      logLockEvent(
+        options,
+        `Web Locks unavailable; running "${lockName}" on the single-tab path with no cross-tab exclusion.`,
+        { lockName, reason: 'unavailable' }
+      );
       return task();
     }
 
-    let callbackEntered = false;
-    let timedOutFallback = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let graceTimer: ReturnType<typeof setTimeout> | null = null;
-    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      let callbackEntered = false;
+      let failureDecided = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      let untrackPending: () => void = () => undefined;
 
-    const cleanupTimers = () => {
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (graceTimer !== null) {
-        clearTimeout(graceTimer);
-        graceTimer = null;
-      }
-    };
-
-    const runWithRequest = async (useSignal: boolean): Promise<T> => {
-      return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        const finishResolve = (val: T) => {
-          if (settled) return;
-          settled = true;
-          cleanupTimers();
-          untrackPending();
-          resolve(val);
-        };
-        const finishReject = (err: unknown) => {
-          if (settled) return;
-          settled = true;
-          cleanupTimers();
-          untrackPending();
-          reject(err);
-        };
-
-        const triggerFallback = () => {
-          if (settled || callbackEntered) return;
-          timedOutFallback = true;
-          if (controller && !controller.signal.aborted) {
-            try {
-              controller.abort();
-            } catch {
-              // Ignore abort failure
-            }
+      const cleanup = () => {
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        untrackPending();
+      };
+      const finishResolve = (val: T) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      };
+      const finishReject = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const abortRequest = () => {
+        if (controller && !controller.signal.aborted) {
+          try {
+            controller.abort();
+          } catch {
+            // Ignore abort failure; the settled flag still keeps the task from running.
           }
+        }
+      };
+
+      // The one place a lock failure is decided. Fail closed by default: reject with a typed
+      // error and never run the task. The unlocked run exists only behind the explicit opt-in.
+      const failClosed = (reason: CrossTabLockFailureReason, cause?: unknown) => {
+        if (settled || callbackEntered || failureDecided) return;
+        failureDecided = true;
+        abortRequest();
+        if (allowUnlockedFallback) {
+          logLockEvent(
+            options,
+            `Cross-tab lock "${lockName}" ${reason}; running unlocked because the caller opted in (allowUnlockedFallback).`,
+            { lockName, reason }
+          );
           task().then(finishResolve, finishReject);
-        };
+          return;
+        }
+        const error = new CrossTabLockError(lockName, reason, cause);
+        logLockEvent(options, error.message, { lockName, reason });
+        finishReject(error);
+      };
 
-        const untrackPending = registerPendingWebLockAbort(() => {
-          if (callbackEntered || settled) return;
-          if (controller && !controller.signal.aborted) {
-            try {
-              controller.abort();
-            } catch {
-              // Ignore abort failure
-            }
-          }
-          graceTimer = setTimeout(triggerFallback, 25);
-        });
+      untrackPending = registerPendingWebLockAbort(() => {
+        // Tab hidden/closing: the pending request is cancelled and the task is refused, not
+        // run unlocked while the other tab may still be inside its critical section.
+        failClosed('aborted');
+      });
 
-        timer = setTimeout(triggerFallback, lockTimeoutMs);
+      timer = setTimeout(() => failClosed('timeout'), lockTimeoutMs);
 
-        const reqOpts: { mode?: 'exclusive' | 'shared'; signal?: AbortSignal } =
+      const runWithRequest = (useSignal: boolean): void => {
+        const reqOpts: { mode: 'exclusive'; signal?: AbortSignal } =
           useSignal && controller
             ? { mode: 'exclusive', signal: controller.signal }
             : { mode: 'exclusive' };
-
+        const onRequestError = (err: unknown) => {
+          if (settled) return;
+          if (callbackEntered) {
+            // The task itself failed inside the lock; that error is the caller's answer.
+            finishReject(err);
+            return;
+          }
+          if (useSignal && controller && err instanceof TypeError) {
+            // Restricted browser rejects the signal option itself: retry once without it. The
+            // retry still has to win the lock; the timeout/abort guards above still apply
+            // because a late grant checks `settled` before running the task.
+            runWithRequest(false);
+            return;
+          }
+          failClosed('request-failed', err);
+        };
         try {
           const reqPromise = locks.request(lockName, reqOpts, async () => {
-            if (timedOutFallback || settled) {
+            if (settled) {
+              // Timed out / aborted / already fell back: release the late grant without
+              // running the task (a second run, or an unlocked-timing run, would corrupt).
               return undefined as unknown as T;
             }
             callbackEntered = true;
-            cleanupTimers();
-            untrackPending();
+            cleanup();
             return await task();
           });
-
           Promise.resolve(reqPromise).then(
             (val) => {
-              if (!timedOutFallback) {
-                finishResolve(val);
-              }
+              if (callbackEntered) finishResolve(val);
+              // A resolution without the callback entering means the request was dropped
+              // after we settled (timeout/abort/fallback already decided the outcome).
             },
-            (err) => {
-              if (timedOutFallback || settled) return;
-              if (callbackEntered) {
-                finishReject(err);
-                return;
-              }
-              if (useSignal && controller && err instanceof TypeError) {
-                cleanupTimers();
-                untrackPending();
-                runWithRequest(false).then(finishResolve, finishReject);
-                return;
-              }
-              timedOutFallback = true;
-              task().then(finishResolve, finishReject);
-            }
+            onRequestError
           );
         } catch (syncErr) {
-          // Rejects when callback ran or timed out; else falls through to local fallback.
-          if (callbackEntered || timedOutFallback) {
-            finishReject(syncErr);
-            return;
-          }
-          if (useSignal && controller && syncErr instanceof TypeError) {
-            cleanupTimers();
-            untrackPending();
-            runWithRequest(false).then(finishResolve, finishReject);
-            return;
-          }
-          timedOutFallback = true;
-          task().then(finishResolve, finishReject);
+          onRequestError(syncErr);
         }
-      });
-    };
+      };
 
-    return runWithRequest(Boolean(controller));
+      runWithRequest(Boolean(controller));
+    });
   };
 
   const run = prev.catch(() => undefined).then(executeWithWebLock);
@@ -181,7 +268,7 @@ export function withCrossTabLock<T>(
 
 export type WriterLeaseRole = 'writer' | 'follower';
 
-/** One quiet line a follower tab shows instead of an error when a save is attempted. */
+/** One quiet line a follower tab shows when a save is refused (the save also rejects). */
 export const FOLLOWER_SAVING_LINE = 'Another tab is saving. This tab is read-only for now.';
 
 export interface WriterLeaseOptions {
@@ -208,7 +295,9 @@ export interface WriterLease {
  * `navigator.locks.request(..., { ifAvailable: true })` decides the role at once: the winner holds
  * the lock until unload and opens the pool; a loser returns `null` immediately and becomes a
  * follower, with a queued request that promotes it when the leader tab closes. Without Web Locks
- * the current tab is the writer and behaviour is the same single-tab path as before.
+ * the current tab is the writer on the documented single-tab path. But if the Web Locks API is
+ * present and the request itself fails, the tab fails closed as a follower: another tab may hold
+ * the lease, and declaring this tab a second writer would let both write at once.
  */
 export async function acquireWriterLease(options: WriterLeaseOptions): Promise<WriterLease> {
   const lockName = options.lockName;
@@ -295,19 +384,29 @@ export async function acquireWriterLease(options: WriterLeaseOptions): Promise<W
         return undefined;
       }
     );
-    Promise.resolve(request).catch(() => {
+    Promise.resolve(request).catch((err) => {
       if (outcome === null) {
-        // A restricted browser that rejects the request behaves like an absent API.
-        webLocksAvailable = false;
-        setRole('writer');
-        decide('writer');
+        // Fail closed: the API exists but refused, so another tab may hold the lease. This tab
+        // stays a read-only follower (its saves reject loudly) instead of becoming a second
+        // writer. `webLocksAvailable` stays true — the API is there, it just said no.
+        logLockEvent(
+          undefined,
+          `Writer lease "${lockName}" request failed; this tab is a read-only follower rather than a second writer.`,
+          { lockName, reason: 'request-failed', error: err instanceof Error ? err.message : String(err) }
+        );
+        setRole('follower');
+        decide('follower');
       }
     });
-  } catch {
-    // A synchronous refusal from a restricted locks API behaves like an absent API.
-    webLocksAvailable = false;
-    setRole('writer');
-    decide('writer');
+  } catch (err) {
+    // Same fail-closed answer for a synchronous refusal.
+    logLockEvent(
+      undefined,
+      `Writer lease "${lockName}" request failed; this tab is a read-only follower rather than a second writer.`,
+      { lockName, reason: 'request-failed', error: err instanceof Error ? err.message : String(err) }
+    );
+    setRole('follower');
+    decide('follower');
   }
 
   const first = await outcomePromise;

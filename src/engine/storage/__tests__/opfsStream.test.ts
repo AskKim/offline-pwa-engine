@@ -52,6 +52,7 @@ import {
 interface FakeFileRecord {
   parts: BlobPart[];
   closes: number;
+  aborts: number;
   failNextWrite?: unknown;
 }
 
@@ -63,7 +64,7 @@ const makeFakeFileSystem = () => {
   const record = (name: string): FakeFileRecord => {
     const existing = files.get(name);
     if (existing) return existing;
-    const created: FakeFileRecord = { parts: [], closes: 0 };
+    const created: FakeFileRecord = { parts: [], closes: 0, aborts: 0 };
     files.set(name, created);
     return created;
   };
@@ -74,21 +75,31 @@ const makeFakeFileSystem = () => {
       kind: 'file',
       name,
       getFile: async () => new Blob(data.parts),
-      createWritable: async (): Promise<OpfsWritableStream> => ({
-        write: async (chunk) => {
-          const failure = nextWriteFailure.value ?? data.failNextWrite;
-          if (failure) {
-            nextWriteFailure.value = undefined;
-            data.failNextWrite = undefined;
-            throw failure;
-          }
-          data.parts.push(chunk as BlobPart);
-        },
-        flush: async () => undefined,
-        close: async () => {
-          data.closes += 1;
-        },
-      }),
+      // Spec semantics: writes stage into a swap file, close() commits it over the original,
+      // abort() discards it and leaves the original untouched.
+      createWritable: async (): Promise<OpfsWritableStream> => {
+        const staged: BlobPart[] = [];
+        return {
+          write: async (chunk) => {
+            const failure = nextWriteFailure.value ?? data.failNextWrite;
+            if (failure) {
+              nextWriteFailure.value = undefined;
+              data.failNextWrite = undefined;
+              throw failure;
+            }
+            staged.push(chunk as BlobPart);
+          },
+          flush: async () => undefined,
+          close: async () => {
+            data.closes += 1;
+            data.parts = staged;
+          },
+          abort: async () => {
+            data.aborts += 1;
+            staged.length = 0;
+          },
+        };
+      },
     };
   };
 
@@ -512,7 +523,7 @@ describe('Engine opfsStream sync access handle writes', () => {
 describe('Engine opfsStream chunk boundaries on a writable stream', () => {
   it('splits a long string, a big byte array and passes a blob straight through', async () => {
     const fs = installRoot();
-    fs.files.set('wide.txt', { parts: [], closes: 0 });
+    fs.files.set('wide.txt', { parts: [], closes: 0, aborts: 0 });
 
     const longText = 'x'.repeat(300_000);
     await writeFileToOpfsDir(fs.root, 'wide.txt', longText);
@@ -522,13 +533,13 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
     ]);
     await expect(readOpfsFileText(fs.root, 'wide.txt')).resolves.toBe(longText);
 
-    fs.files.set('wide.bin', { parts: [], closes: 0 });
+    fs.files.set('wide.bin', { parts: [], closes: 0, aborts: 0 });
     const bytes = new Uint8Array(600 * 1024);
     await writeFileToOpfsDir(fs.root, 'wide.bin', bytes);
     const byteParts = (fs.files.get('wide.bin')?.parts ?? []) as Uint8Array[];
     expect(byteParts.map((part) => part.byteLength)).toEqual([262_144, 262_144, 90_112]);
 
-    fs.files.set('copy.txt', { parts: [], closes: 0 });
+    fs.files.set('copy.txt', { parts: [], closes: 0, aborts: 0 });
     await writeFileToOpfsDir(fs.root, 'copy.txt', new Blob(['blob payload']));
     await expect(readOpfsFileText(fs.root, 'copy.txt')).resolves.toBe('blob payload');
   });
@@ -554,6 +565,7 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
         parts.push(new Uint8Array(chunk));
       },
       close: async () => undefined,
+      abort: async () => undefined,
     };
     const fileHandle: OpfsFileHandle = {
       kind: 'file',
@@ -576,7 +588,7 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
     expect(written).toEqual(payload);
   });
 
-  it('closes the writable and surfaces a non-quota write failure without retrying', async () => {
+  it('aborts the writable and surfaces a non-quota write failure without retrying', async () => {
     const fs = installRoot();
     const events: string[] = [];
     registerOpfsDiagnosticLogger((event) => events.push(`${event.level}:${event.message}`));
@@ -586,7 +598,9 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
     await expect(writeFileToOpfsDir(dir, 'records.bin', 'payload')).rejects.toThrow('disk on fire');
 
     expect(events.some((entry) => entry.includes('Corrective action'))).toBe(false);
-    expect(fs.files.get('records.bin')?.closes).toBe(1);
+    // Abort, never close: closing would commit the partial swap over the last good file.
+    expect(fs.files.get('records.bin')?.closes).toBe(0);
+    expect(fs.files.get('records.bin')?.aborts).toBe(1);
   });
 
   it('refuses a file handle with neither writable factory and reports the factory failure', async () => {
@@ -629,6 +643,7 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
     expect(events.some((entry) => entry.startsWith('error:Failed to create OPFS writable stream'))).toBe(
       true
     );
+    expect(events.some((entry) => entry.includes('falling back'))).toBe(false);
   });
 
   it('skips empty chunks, accepts an async source, and propagates a failing source', async () => {
@@ -646,14 +661,16 @@ describe('Engine opfsStream chunk boundaries on a writable stream', () => {
     await writeChunksToOpfsDir(dir, 'empty.txt', () => []);
     await expect(readOpfsFileText(dir, 'empty.txt')).resolves.toBe('');
 
-    fs.files.set('broken.txt', { parts: [], closes: 0 });
+    fs.files.set('broken.txt', { parts: [], closes: 0, aborts: 0 });
     await expect(
       writeChunksToOpfsDir(dir, 'broken.txt', function* produce() {
         yield 'first';
         throw new Error('source failed');
       })
     ).rejects.toThrow('source failed');
-    expect(fs.files.get('broken.txt')?.closes).toBe(1);
+    expect(fs.files.get('broken.txt')?.closes).toBe(0);
+    expect(fs.files.get('broken.txt')?.aborts).toBe(1);
+    expect(fs.files.get('broken.txt')?.parts).toEqual([]);
   });
 });
 

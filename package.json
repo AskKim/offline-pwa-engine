@@ -1,6 +1,6 @@
 {
   "name": "@askkim/offline-pwa-engine",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0-alpha.5",
   "private": false,
   "description": "Offline-first web app engine with local SQLite, ES2018 support, zero CDN dependencies, and a matching Android wrapper contract.",
   "license": "AGPL-3.0-or-later",
