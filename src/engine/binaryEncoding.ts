@@ -143,12 +143,9 @@ export function bytesToBase64Pure(bytes: Uint8Array): string {
   return chunks.join('');
 }
 
+/** Base64url (RFC 4648 §5) encoding of bytes, in pure TypeScript. */
 export function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return bytesToBase64Pure(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /** Copies the low byte of each UTF-16 code unit into a new byte array (Latin-1 / ASCII view). */
