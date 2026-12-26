@@ -12,6 +12,8 @@
  * and reliable ordered message delivery without cloud servers or signaling relays.
  */
 
+import { randomHexToken } from '../primitives/randomToken';
+
 export type GenericLanP2pSessionState =
   | 'idle'
   | 'creating_offer'
@@ -371,10 +373,10 @@ export function createGenericLanWebRtcSession<TMessage = unknown>(
           `Message is too large for LAN transfer (${serialized.length.toLocaleString('en-US')} characters; limit ${MAX_TRANSFER_CHARS.toLocaleString('en-US')}). Split it or use a file export.`
         );
       }
-      // Monotonic sequence + random suffix: Date.now() alone collides for
-      // two multi-chunk sends inside the same millisecond.
+      // Monotonic sequence + random token: Date.now() alone collides for two multi-chunk sends
+      // inside the same millisecond, and the token separates two tabs or reloads of one device.
       transferSeq += 1;
-      const rand = Math.floor(Math.random() * 0xffffffff).toString(36);
+      const rand = randomHexToken(8);
       const transferId = `${options.deviceId}-${Date.now().toString(36)}-${transferSeq.toString(36)}-${rand}`;
       for (let i = 0; i < total; i++) {
         const chunk: ChunkFrame = {

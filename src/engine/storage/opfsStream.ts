@@ -140,7 +140,7 @@ function defaultUniqueToken(): string {
   if (c && typeof c.randomUUID === 'function') {
     return c.randomUUID();
   }
-  return `${Date.now().toString(36)}-${randomHexToken(5)}`;
+  return randomHexToken(8);
 }
 
 async function readBlobArrayBufferSafe(blob: Blob): Promise<ArrayBuffer> {

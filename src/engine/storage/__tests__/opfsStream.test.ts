@@ -735,6 +735,29 @@ describe('Engine opfsStream reads, removal and ids', () => {
     expect(fs.files.has(fallback?.fileName ?? '')).toBe(true);
   });
 
+  it('gives two temp files distinct names in the same millisecond without randomUUID', async () => {
+    installRoot();
+    configureOpfsIdGenerator(null);
+    let tick = 0;
+    vi.stubGlobal('crypto', {
+      getRandomValues: (bytes: Uint8Array) => {
+        for (let i = 0; i < bytes.length; i += 1) {
+          tick = (tick + 17) & 0xff;
+          bytes[i] = tick;
+        }
+        return bytes;
+      },
+    });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+
+    const first = await writeTempOpfsFile('export', 'data', 'csv');
+    const second = await writeTempOpfsFile('export', 'data', 'csv');
+    now.mockRestore();
+
+    expect(first?.fileName).toMatch(/^export-[a-z0-9]+-[a-z0-9]{8}\.csv$/);
+    expect(first?.fileName).not.toBe(second?.fileName);
+  });
+
   it('answers null when the tmp namespace cannot be created', async () => {
     setOpfsRootResolverForTest(async () => ({
       kind: 'directory',
