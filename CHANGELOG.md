@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Google Calendar transport: every network request now passes an `AbortController` signal with a 30-second timeout, so a stalled request stops instead of hanging for good. Request and response shapes are unchanged, and a runtime with no `AbortController` still calls `fetch` as before.
+
 ## [0.1.0-alpha.6] - 2026-12-25
 
 - Import guards: ZIP compression-ratio/duplicate-entry refusal, weight-regex

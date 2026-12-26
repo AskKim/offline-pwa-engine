@@ -40,6 +40,7 @@ export const GOOGLE_CALENDAR_OAUTH_SCOPES: readonly string[] = [
 ];
 
 const GOOGLE_CALENDAR_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
+const GOOGLE_CALENDAR_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface GoogleCalendarUser {
   uid?: string;
@@ -154,12 +155,29 @@ export interface GoogleCalendarTransportOptions {
   onServerDateHeader?: (dateHeader: string | null | undefined) => void;
 }
 
-/** Calls the host `fetch`, or throws one plain sentence on a runtime that has none. */
+/** Calls the host `fetch` with a timeout, or throws one plain sentence when no `fetch` exists. */
 function requireFetch(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
   if (typeof fetch !== 'function') {
     throw new Error('Calendar sync needs network access on this device.');
   }
-  return fetch(input, init);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), GOOGLE_CALENDAR_REQUEST_TIMEOUT_MS)
+    : null;
+  const clearTimer = () => {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  };
+  const requestInit = controller ? { ...init, signal: controller.signal } : init;
+  return fetch(input, requestInit).then(
+    (res) => {
+      clearTimer();
+      return res;
+    },
+    (err) => {
+      clearTimer();
+      throw err;
+    }
+  );
 }
 
 /** The ordered query methods the transport uses from `URLSearchParams`. */
