@@ -526,13 +526,16 @@ export async function encryptBytesWithPassphraseGeneric(
     throw new Error('Encrypted envelope creation date is not a valid date.');
   }
   const requestedIterations = options.iterations ?? options.defaultIterations;
-  if (requestedIterations !== undefined && !Number.isFinite(requestedIterations)) {
-    throw new Error('Key-derivation iterations must be a finite number.');
+  if (
+    requestedIterations !== undefined &&
+    (!Number.isFinite(requestedIterations) || !Number.isInteger(requestedIterations))
+  ) {
+    throw new Error('Key-derivation iterations must be a finite whole number.');
   }
   const baseIterations = options.defaultIterations ?? DEFAULT_GENERIC_PBKDF2_ITERATIONS;
   const iterations = Math.min(
     MAX_GENERIC_PBKDF2_ITERATIONS,
-    Math.max(MIN_GENERIC_PBKDF2_ITERATIONS, Math.round(options.iterations ?? baseIterations))
+    Math.max(MIN_GENERIC_PBKDF2_ITERATIONS, options.iterations ?? baseIterations)
   );
   const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
