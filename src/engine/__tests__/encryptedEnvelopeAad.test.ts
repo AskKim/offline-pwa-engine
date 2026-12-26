@@ -81,7 +81,7 @@ describe('encrypted envelope header authentication (AAD)', () => {
     expect(isGenericEncryptedEnvelope({ ...envelope, originalFileName: 42 })).toBe(false);
   });
 
-  it('rejects non-finite iteration counts at encrypt time with a readable message', async () => {
+  it('rejects non-finite or fractional iteration counts at encrypt time', async () => {
     await expect(
       encryptTextWithPassphraseGeneric('x', PASSPHRASE, {
         payloadKind: 'backup',
@@ -92,6 +92,12 @@ describe('encrypted envelope header authentication (AAD)', () => {
       encryptTextWithPassphraseGeneric('x', PASSPHRASE, {
         payloadKind: 'backup',
         iterations: Number.POSITIVE_INFINITY,
+      })
+    ).rejects.toThrow(/iterations/i);
+    await expect(
+      encryptTextWithPassphraseGeneric('x', PASSPHRASE, {
+        payloadKind: 'backup',
+        iterations: 10_000.5,
       })
     ).rejects.toThrow(/iterations/i);
   });
