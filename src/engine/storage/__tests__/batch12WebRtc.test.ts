@@ -35,7 +35,10 @@ class FakePc {
   close() {}
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 async function session(onText = vi.fn()) {
   vi.stubGlobal('RTCPeerConnection', FakePc);
@@ -60,6 +63,31 @@ describe('batch12 webrtc bounds', () => {
     const ids = ch.sent.map((m) => JSON.parse(m).transferId);
     expect(new Set(ids).size).toBe(2);
   });
+  it('two sessions in the same millisecond get distinct transferIds', async () => {
+    let tick = 0;
+    vi.stubGlobal('crypto', {
+      getRandomValues: (bytes: Uint8Array) => {
+        for (let i = 0; i < bytes.length; i += 1) {
+          tick = (tick + 31) & 0xff;
+          bytes[i] = tick;
+        }
+        return bytes;
+      },
+    });
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+
+    const first = await session();
+    first.s.sendMessage('abcdefghij');
+    const second = await session();
+    second.s.sendMessage('abcdefghij');
+
+    const idA = JSON.parse(first.ch.sent[0]).transferId;
+    const idB = JSON.parse(second.ch.sent[0]).transferId;
+    expect(idA).toMatch(/^dev-/);
+    expect(idA).not.toBe(idB);
+  });
+
   it('total mismatch and oversized chunk do not deliver a spliced message', async () => {
     const onText = vi.fn();
     const { ch } = await session(onText);

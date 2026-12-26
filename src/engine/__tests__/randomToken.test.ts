@@ -10,6 +10,7 @@ import { generateTabId } from '../storage/crossTabSync';
 
 describe('randomHexToken — identifiers come from the platform CSPRNG', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -45,6 +46,25 @@ describe('randomHexToken — identifiers come from the platform CSPRNG', () => {
     expect(first).toBeTruthy();
     expect(first).not.toBe(second);
     expect(first).toMatch(/^[0-9a-z]+$/);
+  });
+
+  it('fallback keeps a random part so a reload in the same millisecond cannot repeat', async () => {
+    vi.stubGlobal('crypto', undefined);
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    let draw = 0.13;
+    vi.spyOn(Math, 'random').mockImplementation(() => {
+      draw = (draw + 0.29) % 1;
+      return draw;
+    });
+
+    const first = randomHexToken(8);
+    vi.resetModules();
+    const { randomHexToken: reloaded } = await import('../primitives/randomToken');
+    const second = reloaded(8);
+
+    expect(first).toMatch(/^[0-9a-z]+$/);
+    expect(second).toMatch(/^[0-9a-z]+$/);
+    expect(first).not.toBe(second);
   });
 
   it('gives the tab and outbox identifiers the same guarantee', () => {
