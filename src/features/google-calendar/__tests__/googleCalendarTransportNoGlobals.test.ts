@@ -161,4 +161,35 @@ describe('google-calendar transport without browser globals', () => {
       `https://www.googleapis.com/calendar/v3/calendars/primary/events?${expectedQuery}`
     );
   });
+
+  it('steps the window by local calendar days across a DST change', async () => {
+    const previousTz = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const { transport } = makeHarness();
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ items: [] }),
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      await transport.fetchUpcomingGoogleCalendarEvents({
+        accessToken: 'tok-1',
+        calendarId: 'primary',
+        days: 7,
+        timeMinIso: '2026-03-08T05:00:00.000Z',
+      });
+
+      const [eventsUrl] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      const query = new RealURLSearchParams(String(eventsUrl).split('?')[1]);
+      expect(query.get('timeMin')).toBe('2026-03-08T05:00:00.000Z');
+      // Local midnight seven calendar days later is 04:00Z after DST starts, not 05:00Z.
+      expect(query.get('timeMax')).toBe('2026-03-15T04:00:00.000Z');
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
+    }
+  });
 });

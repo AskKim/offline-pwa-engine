@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Day windows now step by calendar days instead of a fixed 24-hour span. The Google Calendar event window keeps the same local clock time across a DST change, and the reminder horizon/grace window steps by UTC calendar fields, matching the UTC fire-hour contract. ISO output and the schedule shape are unchanged.
+
 - Passphrase encryption refuses a fractional `iterations` value instead of silently rounding it, so the stored and authenticated key-derivation count matches the count the caller asked for. Integer callers see no change.
 
 - Google Calendar transport: every network request now passes an `AbortController` signal with a 30-second timeout, so a stalled request stops instead of hanging for good. Request and response shapes are unchanged, and a runtime with no `AbortController` still calls `fetch` as before.
