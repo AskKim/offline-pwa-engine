@@ -92,7 +92,21 @@ export interface BuildReminderScheduleParams {
 }
 
 const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const DAY_MS = 86_400_000;
+
+/**
+ * Steps an instant by calendar days in UTC fields, matching the module's UTC fire-hour contract.
+ * A fractional day keeps its share of one UTC calendar day.
+ */
+function addCalendarDaysMs(ms: number, days: number): number {
+  const wholeDays = Math.trunc(days);
+  const date = new Date(ms);
+  date.setUTCDate(date.getUTCDate() + wholeDays);
+  const fraction = days - wholeDays;
+  if (fraction === 0) return date.getTime();
+  const nextDay = new Date(date.getTime());
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  return date.getTime() + (nextDay.getTime() - date.getTime()) * fraction;
+}
 
 interface YmdParts {
   year: number;
@@ -267,8 +281,8 @@ export function buildReminderSchedule(params: BuildReminderScheduleParams): Sche
     }
   }
 
-  const horizonEndMs = nowMs + horizonDays * DAY_MS;
-  const graceStartMs = nowMs - graceDays * DAY_MS;
+  const horizonEndMs = addCalendarDaysMs(nowMs, horizonDays);
+  const graceStartMs = addCalendarDaysMs(nowMs, -graceDays);
 
   const scheduled: ScheduledReminder[] = [];
   for (const entry of candidates) {

@@ -885,8 +885,12 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     const days = Math.min(90, Math.max(1, Math.round(params.days ?? 14)));
     const maxResults = Math.min(250, Math.max(1, Math.round(params.maxResults ?? 25)));
     const timeMinMs = params.timeMinIso ? Date.parse(params.timeMinIso) : Date.now();
-    const timeMin = new Date(Number.isFinite(timeMinMs) ? timeMinMs : Date.now()).toISOString();
-    const timeMax = new Date(Date.parse(timeMin) + days * 86400000).toISOString();
+    const timeMinDate = new Date(Number.isFinite(timeMinMs) ? timeMinMs : Date.now());
+    // Step by local calendar days, preserving the local time of day across a DST change.
+    const timeMaxDate = new Date(timeMinDate.getTime());
+    timeMaxDate.setDate(timeMaxDate.getDate() + days);
+    const timeMin = timeMinDate.toISOString();
+    const timeMax = timeMaxDate.toISOString();
     const targetId = encodeURIComponent(params.calendarId || 'primary');
     const query = createQueryParams({
       timeMin,
