@@ -16,6 +16,8 @@
  * Zero DOM, zero Node built-ins, zero React, zero domain terminology.
  */
 
+import { shouldMaskFlip } from './qrMask';
+
 export type QrDecodeErrorCorrectionLevel = 'M' | 'L';
 
 export interface QrDecodeResult {
@@ -296,28 +298,6 @@ function buildFunctionMask(version: number, size: number): boolean[][] {
   return isFunction;
 }
 
-function shouldMaskFlip(mask: number, row: number, col: number): boolean {
-  switch (mask) {
-    case 0:
-      return (row + col) % 2 === 0;
-    case 1:
-      return row % 2 === 0;
-    case 2:
-      return col % 3 === 0;
-    case 3:
-      return (row + col) % 3 === 0;
-    case 4:
-      return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
-    case 5:
-      return ((row * col) % 2) + ((row * col) % 3) === 0;
-    case 6:
-      return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
-    case 7:
-      return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
-    default:
-      return false;
-  }
-}
 
 function matchesFinderTemplate(
   gray: Uint8Array,

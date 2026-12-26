@@ -14,6 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { encodeQrMatrix, renderQrSvg } from '../primitives/qrCodec';
 import { decodeQr, decodeQrPixels } from '../primitives/qrDecoder';
+import { shouldMaskFlip } from '../primitives/qrMask';
 
 interface RasterizedImage {
   rgba: Uint8ClampedArray;
@@ -240,6 +241,29 @@ describe('decodeQr round trips', () => {
       ecLevel: encoded.ecLevel,
       maskPattern: encoded.maskPattern,
     });
+  });
+});
+
+describe('shouldMaskFlip masks', () => {
+  it('applies each of the eight ISO/IEC 18004 mask conditions and rejects unknown masks', () => {
+    expect([shouldMaskFlip(0, 0, 0), shouldMaskFlip(0, 0, 1)]).toEqual([true, false]);
+    expect([shouldMaskFlip(1, 0, 1), shouldMaskFlip(1, 1, 1)]).toEqual([true, false]);
+    expect([shouldMaskFlip(2, 1, 0), shouldMaskFlip(2, 1, 1)]).toEqual([true, false]);
+    expect([shouldMaskFlip(3, 1, 2), shouldMaskFlip(3, 1, 1)]).toEqual([true, false]);
+    expect([
+      shouldMaskFlip(4, 0, 0),
+      shouldMaskFlip(4, 2, 0),
+      shouldMaskFlip(4, 0, 3),
+      shouldMaskFlip(4, 2, 3),
+    ]).toEqual([true, false, false, true]);
+    expect([shouldMaskFlip(5, 0, 1), shouldMaskFlip(5, 1, 1)]).toEqual([true, false]);
+    expect([shouldMaskFlip(6, 1, 1), shouldMaskFlip(6, 1, 3)]).toEqual([true, false]);
+    expect([shouldMaskFlip(7, 0, 0), shouldMaskFlip(7, 1, 1), shouldMaskFlip(7, 1, 3)]).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    expect([shouldMaskFlip(8, 0, 0), shouldMaskFlip(-1, 0, 0)]).toEqual([false, false]);
   });
 });
 
