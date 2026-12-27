@@ -25,7 +25,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 const ROOT_DIR = process.cwd();
 
 // The scan lists live in this file rather than in the app's scripts folder, because the
@@ -84,148 +84,68 @@ const PURE_ZERO_DOM_CORE_FILES: readonly string[] = Array.from(
 ).sort();
 
 const PURE_EXTRACTABLE_UI_UTILS: readonly string[] = walkNonTestTsFiles('src/utils');
-import type { IStorageAdapter, StorageCapabilities } from '@engine/storage';
-import type { IPlatformBridge, PlatformCapabilities } from '@engine/bridge';
-import type { IFeatureModule } from '@features';
+import { MemoryStorageAdapter } from '@engine/storage';
+import {
+  createPlatformBridge,
+  type NativeStorageBridgeOperation,
+} from '@engine/bridge';
+import { createBackupVaultFeatureModule } from '@features/backup-vault';
 
 describe('Framework architecture contracts (storage adapter, platform bridge, feature module)', () => {
-  it('instantiates and validates a content-agnostic IStorageAdapter mock implementation', async () => {
-    const memoryStore = new Map<string, Uint8Array | string>();
-
-    const mockCapabilities: StorageCapabilities = {
-      driver: 'memory',
-      isPersistent: false,
-      supportsBinary: true,
-      supportsTransactions: true,
-      supportsFlush: false,
-      supportsClose: false,
-      supportsQuerying: false,
-      supportsStreaming: false,
-    };
-
-    const mockStorageAdapter: IStorageAdapter = {
-      name: 'test-memory-adapter',
-      capabilities: mockCapabilities,
-      async isSupported() {
-        return true;
-      },
-      async initialize() {
-        memoryStore.clear();
-      },
-      async getItem(key: string) {
-        return memoryStore.get(key) ?? null;
-      },
-      async setItem(key: string, value: Uint8Array | string) {
-        memoryStore.set(key, value);
-      },
-      async removeItem(key: string) {
-        memoryStore.delete(key);
-      },
-      async clear() {
-        memoryStore.clear();
-      },
-      async keys(filter) {
-        let keys = Array.from(memoryStore.keys());
-        if (filter?.prefix) {
-          keys = keys.filter((k) => k.startsWith(filter.prefix!));
-        }
-        return keys;
-      },
-      async hasItem(key: string) {
-        return memoryStore.has(key);
-      },
-      async getQuotaInfo() {
-        return {
-          bytesUsed: memoryStore.size * 64,
-          bytesAvailable: 1024 * 1024 * 100,
-        };
-      },
-    };
-
-    expect(await mockStorageAdapter.isSupported()).toBe(true);
-    await mockStorageAdapter.initialize();
-    await mockStorageAdapter.setItem('config:theme', 'dark');
-    expect(await mockStorageAdapter.getItem('config:theme')).toBe('dark');
-    expect(await mockStorageAdapter.hasItem('config:theme')).toBe(true);
-    expect(await mockStorageAdapter.keys({ prefix: 'config:' })).toEqual(['config:theme']);
-    await mockStorageAdapter.removeItem('config:theme');
-    expect(await mockStorageAdapter.getItem('config:theme')).toBeNull();
+  it('MemoryStorageAdapter stores, filters and removes items through the IStorageAdapter contract', async () => {
+    const adapter = new MemoryStorageAdapter();
+    expect(adapter.capabilities.driver).toBe('memory');
+    expect(await adapter.isSupported()).toBe(true);
+    await adapter.initialize();
+    await adapter.setItem('config:theme', 'dark');
+    expect(await adapter.getItem('config:theme')).toBe('dark');
+    expect(await adapter.hasItem('config:theme')).toBe(true);
+    expect(await adapter.keys({ prefix: 'config:' })).toEqual(['config:theme']);
+    await adapter.removeItem('config:theme');
+    expect(await adapter.getItem('config:theme')).toBeNull();
   });
 
-  it('validates IPlatformBridge capability contract and iOS native storage routing requirement', async () => {
-    const iosCapabilities: PlatformCapabilities = {
-      shell: 'ios-wkwebview',
-      hasNativeBridge: true,
-      hasPersistentStorage: true,
-      requiresIosStorageBridge: true,
-      supportsOpfs: false,
-      supportsIndexedDb: true,
-      supportsWebSqlite: true,
-      supportsWebWorkers: true,
-      canPrintDirect: true,
-      canShareBinary: true,
-      canAccessFileSystem: false,
-      hasHardwareBackNavigation: false,
-      hasNfc: false,
-    };
-
-    const mockBridge: IPlatformBridge = {
-      shellType: 'ios-wkwebview',
-      async detectCapabilities() {
-        return iosCapabilities;
-      },
-      getCapabilities() {
-        return iosCapabilities;
-      },
-      async exportBinary() {
-        return { ok: true, handledBy: 'native-ios' };
-      },
-      async printDocument() {
-        return true;
-      },
-      registerBackHandler() {
-        return () => {};
-      },
-      async invokeStorageBridge(op) {
-        return { ok: true, data: { actionExecuted: op.action } };
-      },
-      logDiagnostic() {},
-    };
-
-    const caps = await mockBridge.detectCapabilities();
-    expect(caps.shell).toBe('ios-wkwebview');
-    expect(caps.requiresIosStorageBridge).toBe(true);
-    expect(mockBridge.invokeStorageBridge).toBeDefined();
-
-    const opResult = await mockBridge.invokeStorageBridge!({
-      action: 'vaultSnapshot',
-      key: 'test-backup',
+  it('createPlatformBridge detects iOS storage routing and forwards a storage operation', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'test-host' });
+    vi.stubGlobal('webkit', {
+      messageHandlers: { nativeStorage: { postMessage: vi.fn() } },
     });
-    expect(opResult.ok).toBe(true);
+    const storageBridgeHandler = vi.fn(async (op: NativeStorageBridgeOperation) => ({
+      ok: true,
+      data: { actionExecuted: op.action },
+    }));
+    const bridge = createPlatformBridge({ storageBridgeHandler });
+    try {
+      const caps = await bridge.detectCapabilities();
+      expect(caps.shell).toBe('ios-wkwebview');
+      expect(caps.hasNativeBridge).toBe(true);
+      expect(caps.requiresIosStorageBridge).toBe(true);
+      expect(bridge.shellType).toBe('ios-wkwebview');
+      expect(bridge.getCapabilities().requiresIosStorageBridge).toBe(true);
+
+      const operation: NativeStorageBridgeOperation = {
+        action: 'vaultSnapshot',
+        key: 'test-backup',
+      };
+      const opResult = await bridge.invokeStorageBridge(operation);
+      expect(opResult).toEqual({ ok: true, data: { actionExecuted: 'vaultSnapshot' } });
+      expect(storageBridgeHandler).toHaveBeenCalledWith(operation);
+    } finally {
+      bridge.destroy();
+      vi.unstubAllGlobals();
+    }
   });
 
-  it('validates IFeatureModule interface and lifecycle contract', async () => {
-    let initialized = false;
+  it('createBackupVaultFeatureModule runs the real feature lifecycle', async () => {
+    const feature = createBackupVaultFeatureModule();
+    expect(feature.metadata.id).toBe('backup-vault');
+    expect(feature.getStateSnapshot?.().ready).toBe(false);
 
-    const mockFeature: IFeatureModule<{ theme: string }, { ready: boolean }> = {
-      metadata: {
-        id: 'mock-sample-feature',
-        name: 'Mock Sample Feature',
-        version: '1.0.0',
-        description: 'Test feature module ensuring no cross-feature coupling',
-      },
-      async initialize(context) {
-        expect(context.config?.theme).toBe('emerald');
-        initialized = true;
-      },
-      getStateSnapshot() {
-        return { ready: initialized };
-      },
-    };
+    await feature.initialize({ config: { appFormatTag: 'app-A' } });
+    expect(feature.getStateSnapshot?.()).toEqual({ ready: true, appFormatTag: 'app-A' });
 
-    expect(mockFeature.metadata.id).toBe('mock-sample-feature');
-    await mockFeature.initialize({ config: { theme: 'emerald' } });
-    expect(mockFeature.getStateSnapshot?.().ready).toBe(true);
+    await feature.dispose?.();
+    expect(feature.getStateSnapshot?.().ready).toBe(false);
   });
 });
 

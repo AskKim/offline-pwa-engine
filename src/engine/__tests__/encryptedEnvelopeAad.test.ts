@@ -40,20 +40,22 @@ describe('encrypted envelope header authentication (AAD)', () => {
     );
   });
 
-  it.each([
-    ['format', { format: 'other-app-v1' }],
-    ['payloadKind', { payloadKind: 'something-else' }],
-    ['originalFileName', { originalFileName: 'innocent.json' }],
-    ['originalFileName removed', { originalFileName: undefined }],
-    ['createdAtIso', { createdAtIso: '2999-01-01T00:00:00.000Z' }],
-    ['cipher', { cipher: 'AES-128-GCM' }],
-    ['kdf', { kdf: 'PBKDF2-SHA1' }],
-    ['iterations', { iterations: 10_001 }],
-    ['aadVersion changed', { aadVersion: 2 }],
-  ])('refuses an envelope with tampered %s', async (_field, patch) => {
+  it.each<[string, Partial<GenericEncryptedEnvelope>, RegExp]>([
+    ['format', { format: 'other-app-v1' }, /incorrect passphrase or corrupted/i],
+    ['payloadKind', { payloadKind: 'something-else' }, /incorrect passphrase or corrupted/i],
+    ['originalFileName', { originalFileName: 'innocent.json' }, /incorrect passphrase or corrupted/i],
+    ['originalFileName removed', { originalFileName: undefined }, /incorrect passphrase or corrupted/i],
+    ['createdAtIso', { createdAtIso: '2999-01-01T00:00:00.000Z' }, /incorrect passphrase or corrupted/i],
+    ['cipher', { cipher: 'AES-128-GCM' }, /header is damaged or incomplete/i],
+    ['kdf', { kdf: 'PBKDF2-SHA1' }, /header is damaged or incomplete/i],
+    ['iterations', { iterations: 10_001 }, /incorrect passphrase or corrupted/i],
+    ['aadVersion changed', { aadVersion: 2 }, /header is damaged or incomplete/i],
+  ])('refuses an envelope with tampered %s', async (_field, patch, expectedError) => {
     const envelope = await buildEnvelope();
     const tampered = { ...envelope, ...patch } as GenericEncryptedEnvelope;
-    await expect(decryptTextWithPassphraseGeneric(tampered, PASSPHRASE)).rejects.toThrow();
+    await expect(decryptTextWithPassphraseGeneric(tampered, PASSPHRASE)).rejects.toThrow(
+      expectedError
+    );
   });
 
   it('refuses ciphertext transplanted under another header sharing the passphrase', async () => {

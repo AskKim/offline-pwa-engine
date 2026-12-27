@@ -21,14 +21,14 @@ interface TestEvents extends Record<string, unknown> {
 }
 
 describe('diagnosticSink', () => {
-  it('NOOP_DIAGNOSTIC_SINK accepts diagnostic events without throwing', () => {
-    expect(() =>
-      NOOP_DIAGNOSTIC_SINK.log({
-        level: 'info',
-        category: 'boot',
-        message: 'ready',
-      })
-    ).not.toThrow();
+  it('NOOP_DIAGNOSTIC_SINK accepts diagnostic events and discards them with an undefined return', () => {
+    const result = NOOP_DIAGNOSTIC_SINK.log({
+      level: 'info',
+      category: 'boot',
+      message: 'ready',
+    });
+    expect(result).toBeUndefined();
+    expect(NOOP_DIAGNOSTIC_SINK.log).toBeTypeOf('function');
   });
 
   it('createBufferedDiagnosticSink bounds entries by evicting oldest and clears on clear()', () => {

@@ -104,16 +104,16 @@ describe('portable vault seal covers the header (audit #4 finding 2)', () => {
 
   it('refuses structurally invalid headers and bundles before trusting labels', async () => {
     const vault = await buildVault();
-    const cases = [
-      tamperedJson(vault.envelope, (d) => { d.schemaVersion = '3'; }),
-      tamperedJson(vault.envelope, (d) => { d.createdAtIso = 'not-a-date'; }),
-      tamperedJson(vault.envelope, (d) => { d.appFormatTag = ''; }),
-      tamperedJson(vault.envelope, (d) => { d.bundle = 'hello'; }),
-      tamperedJson(vault.envelope, (d) => { d.bundle.epoch = '999'; }),
-      tamperedJson(vault.envelope, (d) => { d.checksumVersion = 99; }),
+    const cases: Array<[string, RegExp]> = [
+      [tamperedJson(vault.envelope, (d) => { d.schemaVersion = '3'; }), /does not name a backup version/i],
+      [tamperedJson(vault.envelope, (d) => { d.createdAtIso = 'not-a-date'; }), /creation date is not a valid date/i],
+      [tamperedJson(vault.envelope, (d) => { d.appFormatTag = ''; }), /missing app format tag/i],
+      [tamperedJson(vault.envelope, (d) => { d.bundle = 'hello'; }), /bundle is not an object/i],
+      [tamperedJson(vault.envelope, (d) => { d.bundle.epoch = '999'; }), /bundle epoch is not a finite number/i],
+      [tamperedJson(vault.envelope, (d) => { d.checksumVersion = 99; }), /Unsupported portable vault checksum version/i],
     ];
-    for (const bad of cases) {
-      expect(() => parseAndVerifyPortableVault(bad)).toThrow();
+    for (const [bad, expectedError] of cases) {
+      expect(() => parseAndVerifyPortableVault(bad)).toThrow(expectedError);
     }
   });
 });
