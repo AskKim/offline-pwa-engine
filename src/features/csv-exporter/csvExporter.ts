@@ -18,7 +18,7 @@ import {
   escapeCsvCellWithLimitReport,
   type CsvCellEscapeReport,
 } from '@engine/codecs/textFormats';
-import { localDateIsoFromDate, slugifySegment } from '@engine/primitives';
+import { localDateIsoFromDate, nowEpochMs, slugifySegment } from '@engine/primitives';
 import { createFeatureModule } from '../featureModule.interface';
 import type { IFeatureModule } from '../featureModule.interface';
 import type {
@@ -51,12 +51,13 @@ export function escapeCsvCellWithReport(value: unknown): CsvCellEscapeReport {
 const MAX_EXPORT_TRUNCATION_DETAILS = 100;
 
 /**
- * The device's local calendar day as `YYYY-MM-DD`: a keeper exporting at 8 PM gets today's date,
- * not the UTC date that is already tomorrow. The feature layer cannot import the domain helper,
- * so the shared engine formatter does the local-getter job as `todayDateIso()` does.
+ * The keeper's local calendar day as `YYYY-MM-DD`, using the shared clock-skew helpers so the
+ * default follows the same adjusted clock as the app's `todayDateIso()`: a keeper exporting at
+ * 8 PM gets today's date, not the UTC date that is already tomorrow. A host records its server
+ * skew with `setCoreClockSkewMs`; with no skew this is the device's local day.
  */
 function localDateSlug(): string {
-  return localDateIsoFromDate(new Date());
+  return localDateIsoFromDate(new Date(nowEpochMs()));
 }
 
 /**
