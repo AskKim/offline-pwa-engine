@@ -22,3 +22,4 @@ export * from './document-export';
 export * from './ics-calendar';
 export * from './reminders';
 export * from './viewport';
+export * from './diagnostics';

@@ -134,6 +134,10 @@
       "types": "./src/features/viewport/index.ts",
       "import": "./src/features/viewport/index.ts"
     },
+    "./features/diagnostics": {
+      "types": "./src/features/diagnostics/index.ts",
+      "import": "./src/features/diagnostics/index.ts"
+    },
     "./engine/bridge": {
       "types": "./src/engine/bridge/index.ts",
       "import": "./src/engine/bridge/index.ts"
