@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+- Google Calendar transport: an optional `isOnline` hook now blocks every network operation before any `fetch` runs when it returns false, so an app-level offline switch such as Manual Offline Mode is honoured by direct transport calls too. The host `assertOnline` hook still supplies the app's offline sentence; with no `isOnline` hook, older callers see the same behaviour as before.
+
 - CSV export: the default date slug now follows the skew-adjusted local calendar day instead of the raw device clock, through the engine's clock-skew helpers (`setCoreClockSkewMs`, `getCoreClockSkewMs`, `nowEpochMs`). The `YYYY-MM-DD` `dateSlug` shape and a caller-supplied slug are unchanged.
 
 - Day windows now step by calendar days instead of a fixed 24-hour span. The Google Calendar event window keeps the same local clock time across a DST change, and the reminder horizon/grace window steps by UTC calendar fields, matching the UTC fire-hour contract. ISO output and the schedule shape are unchanged.

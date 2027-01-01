@@ -41,6 +41,7 @@ export const GOOGLE_CALENDAR_OAUTH_SCOPES: readonly string[] = [
 
 const GOOGLE_CALENDAR_TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const GOOGLE_CALENDAR_REQUEST_TIMEOUT_MS = 30_000;
+const GOOGLE_CALENDAR_NO_NETWORK_MESSAGE = 'Calendar sync needs network access on this device.';
 
 export interface GoogleCalendarUser {
   uid?: string;
@@ -152,13 +153,20 @@ export interface GoogleCalendarTransportOptions {
   setUser?: (user: GoogleCalendarUser) => void;
   /** Throws the host app's offline error when reads and token exchange must stop. */
   assertOnline?: () => void;
+  /**
+   * Effective online check from the host app, combining browser status with any app-level
+   * offline switch such as Manual Offline Mode. When present and it returns false, the transport
+   * refuses every network operation before any `fetch` runs. Absent keeps the previous
+   * `assertOnline`-only behaviour for older callers.
+   */
+  isOnline?: () => boolean;
   onServerDateHeader?: (dateHeader: string | null | undefined) => void;
 }
 
 /** Calls the host `fetch` with a timeout, or throws one plain sentence when no `fetch` exists. */
 function requireFetch(input: URL | RequestInfo, init?: RequestInit): Promise<Response> {
   if (typeof fetch !== 'function') {
-    throw new Error('Calendar sync needs network access on this device.');
+    throw new Error(GOOGLE_CALENDAR_NO_NETWORK_MESSAGE);
   }
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timeoutId = controller
@@ -454,6 +462,15 @@ async function googleErrorDetail(res: Response): Promise<string> {
  * supplies the session, location, token and hooks they read and write.
  */
 export function createGoogleCalendarTransport(options: GoogleCalendarTransportOptions) {
+  /** Stops before any network work, using the host sentence when it provides one. */
+  function assertOnlineNow(): void {
+    if (options.isOnline && !options.isOnline()) {
+      options.assertOnline?.();
+      throw new Error(GOOGLE_CALENDAR_NO_NETWORK_MESSAGE);
+    }
+    options.assertOnline?.();
+  }
+
   function readSessionFlag(key: string): boolean {
     try {
       return options.readSessionItem(key) === '1';
@@ -695,7 +712,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
       };
     }
     try {
-      options.assertOnline?.();
+      assertOnlineNow();
     } catch (error) {
       // The offline refusal is returned to the caller as the callback result.
       return {
@@ -746,7 +763,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
   async function listWritableGoogleCalendars(
     accessToken: string
   ): Promise<GoogleCalendarOption[]> {
-    options.assertOnline?.();
+    assertOnlineNow();
     const res = await requireFetch(
       'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=writer',
       {
@@ -793,6 +810,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     calendarLabel: string;
     buildPayload: CalendarEventPayloadBuilder<TTask, TConfig>;
   }): Promise<GoogleCalendarPushResult> {
+    assertOnlineNow();
     const { accessToken, calendarId, tasks, config, calendarLabel, buildPayload } = params;
     const timeZone =
       (typeof Intl !== 'undefined' && Intl.DateTimeFormat().resolvedOptions().timeZone) || 'UTC';
@@ -881,7 +899,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     maxResults?: number;
     timeMinIso?: string;
   }): Promise<GoogleCalendarEventSummary[]> {
-    options.assertOnline?.();
+    assertOnlineNow();
     const days = Math.min(90, Math.max(1, Math.round(params.days ?? 14)));
     const maxResults = Math.min(250, Math.max(1, Math.round(params.maxResults ?? 25)));
     const timeMinMs = params.timeMinIso ? Date.parse(params.timeMinIso) : Date.now();
@@ -963,7 +981,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
 
   /** Lists every calendar in the connected account's calendar list, following every page token. */
   async function listGoogleCalendars(accessToken: string): Promise<GoogleCalendarOption[]> {
-    options.assertOnline?.();
+    assertOnlineNow();
     const calendars: GoogleCalendarOption[] = [];
     const seenTokens = new Set<string>();
     let pageToken = '';
@@ -1012,7 +1030,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     timeMinIso?: string;
     timeMaxIso?: string;
   }): Promise<GoogleCalendarEventRecord[]> {
-    options.assertOnline?.();
+    assertOnlineNow();
     const events: GoogleCalendarEventRecord[] = [];
     const seenTokens = new Set<string>();
     let pageToken = '';
@@ -1102,7 +1120,7 @@ export function createGoogleCalendarTransport(options: GoogleCalendarTransportOp
     timeMinIso?: string;
     timeMaxIso?: string;
   }): Promise<GoogleCalendarDataSnapshot> {
-    options.assertOnline?.();
+    assertOnlineNow();
     const calendars = params.calendars ?? (await listGoogleCalendars(params.accessToken));
     const events: GoogleCalendarEventRecord[] = [];
     for (const calendar of calendars) {
