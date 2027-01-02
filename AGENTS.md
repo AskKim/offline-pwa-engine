@@ -25,3 +25,7 @@ Script gates (run with `npx tsx`):
 - **Zero domain leakage:** No livestock, pedigree, or app-specific terms; keep stored identifiers behind configurable parameters.
 - **ES2018 target & zero CDN:** Keep `tsconfig.json` at `ES2018` (`types: []`) and gate modern OPFS/WASM behind runtime probes.
 - **Off-limits files in downstream apps:** Never edit Pedigree's boot-locked `main.tsx`, `App.tsx`, `index.html`, or live `release` / Pages workflows.
+
+## Wording
+
+- **Vendor-neutral wording (every AskKim repository):** write teammates as people, by their names (Casey, Bea, Bo, Dana, Nora, Frank) or by role. Call the tool that runs them "the app" or "the runner". Do not use brand, vendor or retired team names for the tool or the team. Check your text for those names before you commit.
